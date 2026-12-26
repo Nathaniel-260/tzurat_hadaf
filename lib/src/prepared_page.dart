@@ -20,10 +20,23 @@ import 'text_words.dart';
 /// drawn scaled from this width to whatever size the widget gets.
 const double kDafLayoutWidth = 1000;
 
-class _Mark {
-  _Mark(this.para, this.dx, this.dy);
+/// The paragraph of a run drawn apart from its line's ([Piece.apart]): a raised mark, or text with a rise or a
+/// horizontal scale of its own.
+class _Own {
+  _Own(this.para, this.dx, this.dy, this.scaleX);
   final ui.Paragraph para;
   final double dx, dy; // relative to the paragraph origin
+  final double scaleX; // around dx
+
+  /// The whole text, relative to the row's paragraph.
+  Rect get box => toRow(Rect.fromLTRB(para.width - para.maxIntrinsicWidth, 0, para.width, para.height));
+
+  Rect toRow(Rect r) => Rect.fromLTRB(dx + r.left * scaleX, r.top + dy, dx + r.right * scaleX, r.bottom + dy);
+
+  Offset fromRow(Offset p) => Offset((p.dx - dx) / scaleX, p.dy - dy);
+
+  /// The boxes of the characters [start, end) of the run, relative to the row's paragraph.
+  Iterable<Rect> boxes(int start, int end) => para.getBoxesForRange(start, end).map((b) => toRow(b.toRect()));
 }
 
 /// A recorded picture of elements [start, end).
@@ -36,9 +49,10 @@ class _Chunk {
 
 /// One piece's span in the element text and in the paragraph text.
 class _Seg {
-  const _Seg(this.piece, this.paraStart, this.paraLen);
+  const _Seg(this.piece, this.paraStart, this.paraLen, this.own);
   final Piece piece;
-  final int paraStart, paraLen;
+  final int paraStart, paraLen; // a run drawn apart is one placeholder
+  final _Own? own; // null: drawn in the row's paragraph
 
   int get run => piece.run;
   int get elStart => piece.start;
@@ -46,26 +60,36 @@ class _Seg {
   bool get mark => piece.mark;
 }
 
-/// One row of an element's text: a single-line paragraph with its raised marks.
+/// One row of an element's text: a single-line paragraph with its raised marks and other runs drawn apart.
 class _Row {
-  _Row(this.item, this.row, this.para, this.offset, this.marks, this.segs);
+  _Row(this.item, this.row, this.para, this.offset, this.segs);
   final Item item;
   final ItemRow row;
   final ui.Paragraph para;
   final Offset offset; // paragraph origin relative to (anchorRight, 0), before scaleX
-  final List<_Mark> marks;
   final List<_Seg> segs;
+
+  Iterable<_Own> get owns => segs.map((s) => s.own).nonNulls;
 
   /// The laid-out text's boxes, one per run of one style (page coords); text may leave the element's box when
   /// the host's fonts are wider.
-  late final List<Rect> textBoxes = [
-    for (final b in para.getBoxesForRange(0, segs.isEmpty ? 0 : segs.last.paraStart + segs.last.paraLen))
-      fromPara(b.toRect()),
-  ];
+  late final List<Rect> textBoxes = segs.any((s) => s.own != null && !s.mark)
+      ? [
+          for (final s in segs)
+            if (s.own case final own? when !s.mark)
+              for (final b in own.boxes(0, s.elLen)) fromPara(b)
+            else
+              for (final b in para.getBoxesForRange(s.paraStart, s.paraStart + s.paraLen)) fromPara(b.toRect()),
+        ]
+      : [
+          for (final b in para.getBoxesForRange(0, segs.isEmpty ? 0 : segs.last.paraStart + segs.last.paraLen))
+            fromPara(b.toRect()),
+        ];
 
-  /// The raised marks' drawn boxes (page coords).
-  late final List<Rect> markRects = [
-    for (final m in marks) fromPara(Rect.fromLTWH(m.dx, m.dy, m.para.maxIntrinsicWidth, m.para.height)),
+  /// The raised marks and their drawn boxes (page coords).
+  late final List<(_Seg, Rect)> markRects = [
+    for (final s in segs)
+      if (s.own case final own? when s.mark) (s, fromPara(own.box)),
   ];
 
   Offset toPara(Offset p) => Offset((p.dx - item.anchorRight) / item.scaleX - offset.dx, p.dy - offset.dy);
@@ -94,7 +118,7 @@ class _Drawn {
   /// How directly [p] is on this element: 2 on a raised mark, 1 on the glyph boxes of one of its runs, else 0.
   int onText(Offset p) {
     if (!ink.contains(p)) return 0;
-    if (rows.any((r) => r.markRects.any((m) => m.contains(p)))) return 2;
+    if (rows.any((r) => r.markRects.any((m) => m.$2.contains(p)))) return 2;
     return textRect.contains(p) && rows.any((r) => r.textBoxes.any((b) => b.contains(p))) ? 1 : 0;
   }
 
@@ -223,7 +247,7 @@ class DafPreparedPage {
   /// Number of drawn elements (one line paragraph each, or one per row of a heading with rows).
   int get paragraphCount => _drawn.length;
 
-  /// Number of `ui.Paragraph` objects held, including the raised reference marks.
+  /// Number of `ui.Paragraph` objects held, including the raised reference marks and other runs drawn apart.
   int get heldParagraphCount => _paragraphs;
 
   /// Rough memory held by this page, in bytes: [paragraphCount] times
@@ -261,30 +285,49 @@ class DafPreparedPage {
     final measured = row.wordSpacing == 0 && it.track == 0 ? row.takeMeasured(color) : null;
     final para = measured != null
         ? (measured..layout(ui.ParagraphConstraints(width: w)))
-        : buildLineParagraph(row.pieces, row.wordSpacing, width: w, track: it.track, gaps: row.gaps, color: color);
+        : buildLineParagraph(
+            row.pieces,
+            row.wordSpacing,
+            width: w,
+            track: it.track,
+            gaps: row.gaps,
+            spaces: row.spaces,
+            color: color,
+          );
     final dx = it.rightOffset(row.contentW) - w;
     final dy = row.baseline - para.alphabeticBaseline;
 
-    final marks = <_Mark>[];
     final segs = <_Seg>[];
-    final boxes = row.pieces.any((p) => p.mark) ? para.getBoxesForPlaceholders() : const <ui.TextBox>[];
-    var pa = 0;
+    final boxes = row.pieces.any((p) => p.apart) ? para.getBoxesForPlaceholders() : const <ui.TextBox>[];
+    final tracked = boxes.isNotEmpty && it.track > 0 ? trackSegments(row.pieces) : null;
+    var pa = 0, owns = 0;
     var hung = 0.0; // the width of the hanging marks since the last text; the marks after them stand beside them
-    for (final p in row.pieces) {
-      final pl = p.mark ? 1 : p.text.length;
-      segs.add(_Seg(p, pa, pl));
-      pa += pl;
+    for (final (i, p) in row.pieces.indexed) {
       if (!p.mark) hung = 0;
-      if (!p.mark || marks.length >= boxes.length) continue;
-      final mp = markParagraph(p, color: color);
-      final b = boxes[marks.length];
-      // glyph sits at the right of its box (margin-left is on its left); its baseline is raised by [Piece.raise]
-      final boxBaseline = p.hang ? para.alphabeticBaseline : b.top + p.fontSize * 0.8;
-      marks.add(_Mark(mp, b.right - hung - mp.maxIntrinsicWidth, boxBaseline - p.raise - mp.alphabeticBaseline));
-      if (p.hang) hung += mp.maxIntrinsicWidth + p.gapLeft;
+      _Own? own;
+      if (p.apart && owns < boxes.length) {
+        final b = boxes[owns++];
+        final op = apartParagraph(
+          p,
+          p.mark ? 0 : row.wordSpacing,
+          track: p.mark ? 0 : it.track,
+          segs: p.mark ? null : tracked?[i],
+          gaps: row.gaps,
+          spaces: row.spaces,
+          color: color,
+        );
+        // glyph sits at the right of its box (margin-left is on its left); its baseline is raised by [Piece.raise]
+        final boxBaseline = p.hang ? para.alphabeticBaseline : b.top + p.fontSize * 0.8;
+        final x = b.right - hung - op.width * p.scaleX;
+        own = _Own(op, x, boxBaseline - p.raise - op.alphabeticBaseline, p.scaleX);
+        if (p.hang) hung += op.maxIntrinsicWidth * p.scaleX + p.gapLeft;
+      }
+      final pl = p.apart ? 1 : p.text.length;
+      segs.add(_Seg(p, pa, pl, own));
+      pa += pl;
     }
-    _paragraphs += 1 + marks.length;
-    return _Row(it, row, para, Offset(dx, dy), marks, segs);
+    _paragraphs += 1 + owns;
+    return _Row(it, row, para, Offset(dx, dy), segs);
   }
 
   void _drawElement(Canvas canvas, _Drawn d) {
@@ -294,8 +337,17 @@ class DafPreparedPage {
     if (it.scaleX != 1) canvas.scale(it.scaleX, 1);
     for (final r in d.rows) {
       canvas.drawParagraph(r.para, r.offset);
-      for (final m in r.marks) {
-        canvas.drawParagraph(m.para, r.offset + Offset(m.dx, m.dy));
+      for (final o in r.owns) {
+        final at = r.offset + Offset(o.dx, o.dy);
+        if (o.scaleX == 1) {
+          canvas.drawParagraph(o.para, at);
+          continue;
+        }
+        canvas.save();
+        canvas.translate(at.dx, at.dy);
+        canvas.scale(o.scaleX, 1);
+        canvas.drawParagraph(o.para, Offset.zero);
+        canvas.restore();
       }
     }
     canvas.restore();
@@ -521,20 +573,14 @@ class DafPreparedPage {
     final trailing = at == text.length || (at > 0 && affinity == ui.TextAffinity.upstream);
     final probe = trailing ? DafTextIndex.boundary(text, at - 1) : at;
     for (final row in d.rows) {
-      var mi = 0;
       for (final s in row.segs) {
-        final markIndex = mi;
-        if (s.mark) mi++;
         if (probe < s.elStart || probe >= s.elStart + s.elLen) continue;
-        final paragraph = s.mark && markIndex < row.marks.length ? row.marks[markIndex].para : row.para;
-        final po = s.mark ? probe - s.elStart : s.paraStart + probe - s.elStart;
-        final glyph = paragraph.getGlyphInfoAt(po);
+        final own = s.own;
+        final at = probe - s.elStart;
+        final glyph = own == null ? row.para.getGlyphInfoAt(s.paraStart + at) : own.para.getGlyphInfoAt(at);
         if (glyph == null) return null;
-        var r = glyph.graphemeClusterLayoutBounds;
-        if (s.mark && markIndex < row.marks.length) {
-          final m = row.marks[markIndex];
-          r = r.shift(Offset(m.dx, m.dy));
-        }
+        final bounds = glyph.graphemeClusterLayoutBounds;
+        final r = own == null ? bounds : own.toRow(bounds);
         final rtl = glyph.writingDirection == ui.TextDirection.rtl;
         final x = rtl ? (trailing ? r.left : r.right) : (trailing ? r.right : r.left);
         return row.fromPara(Rect.fromLTRB(x, r.top, x, r.bottom));
@@ -657,22 +703,22 @@ class DafPreparedPage {
     }
 
     // a raised mark is drawn outside its placeholder: test its own box first
-    for (final row in d.rows) {
-      var mi = 0;
-      for (final s in row.segs) {
-        if (!s.mark) continue;
-        if (mi < row.markRects.length && row.markRects[mi].contains(p)) return hit(s, 0, true);
-        mi++;
-      }
+    for (final (s, rect) in d.rows.expand((r) => r.markRects)) {
+      if (rect.contains(p)) return hit(s, 0, true);
     }
 
     final row = d.rowAt(p);
     if (row.segs.isEmpty) return null;
-    final po = row.para.getClosestGlyphInfoForOffset(row.toPara(p))?.graphemeClusterCodeUnitRange.start ?? 0;
+    int closest(ui.Paragraph para, Offset at) =>
+        para.getClosestGlyphInfoForOffset(at)?.graphemeClusterCodeUnitRange.start ?? 0;
+    final at = row.toPara(p);
+    final po = closest(row.para, at);
     final over = bestOn > 0;
     for (final s in row.segs) {
       if (po >= s.paraStart && po < s.paraStart + s.paraLen) {
-        return hit(s, s.mark ? 0 : po - s.paraStart, over);
+        final own = s.own;
+        final offset = own == null ? po - s.paraStart : closest(own.para, own.fromRow(at));
+        return hit(s, s.mark ? 0 : offset, over);
       }
     }
     final last = row.segs.last;
@@ -692,16 +738,16 @@ class DafPreparedPage {
   static List<Rect> _rowBoxes(_Row row, int start, int end) {
     if (end <= start) return const [];
     final out = <Rect>[];
-    var mi = 0;
     for (final s in row.segs) {
       final a = start < s.elStart ? s.elStart : start;
       final b = end > s.elStart + s.elLen ? s.elStart + s.elLen : end;
-      if (s.mark) {
-        if (a < b && mi < row.markRects.length) out.add(row.markRects[mi]);
-        mi++;
+      if (a >= b) continue;
+      if (s.own case final own?) {
+        // a mark is selected whole
+        out.addAll((s.mark ? [own.box] : own.boxes(a - s.elStart, b - s.elStart)).map(row.fromPara));
         continue;
       }
-      if (a >= b) continue;
+      if (s.mark) continue;
       final pa = s.paraStart + (a - s.elStart);
       final pb = s.paraStart + (b - s.elStart);
       for (final tb in row.para.getBoxesForRange(pa, pb)) {
@@ -785,47 +831,41 @@ class DafPreparedPage {
   DafExportLine _exportLine(_Drawn element, int rowIndex) {
     final it = element.item;
     final d = element.rows[rowIndex];
-    final gaps = d.row.gaps, wordSpacing = d.row.wordSpacing;
+    final gaps = d.row.gaps, spaces = d.row.spaces, wordSpacing = d.row.wordSpacing;
     final tracked = it.track > 0 ? trackSegments(d.row.pieces) : null;
     final runs = <DafExportRun>[];
-    var mi = 0;
     for (final (i, s) in d.segs.indexed) {
-      final p = s.piece;
+      final p = s.piece, own = s.own;
       // the space a row breaks at is laid out as a joiner; the text keeps it
       final text = p.endsRow ? '${p.text.substring(0, p.text.length - 1)} ' : p.text;
-      final mark = s.mark && mi < d.marks.length ? d.marks[mi] : null;
-      if (s.mark) mi++;
       // the boxes of the run's characters [a, b) (run offsets), page coordinates
       Rect box(int a, int b) {
-        final List<ui.TextBox> boxes;
-        var shift = Offset.zero;
-        if (mark != null) {
-          boxes = mark.para.getBoxesForRange(a, b);
-          shift = Offset(mark.dx, mark.dy);
-        } else if (s.mark) {
-          boxes = d.para.getBoxesForRange(s.paraStart, s.paraStart + s.paraLen);
+        final Iterable<Rect> boxes;
+        if (own != null) {
+          boxes = own.boxes(a, b);
         } else {
-          boxes = d.para.getBoxesForRange(s.paraStart + a, s.paraStart + b);
+          final (from, to) = p.apart ? (0, s.paraLen) : (a, b);
+          boxes = d.para.getBoxesForRange(s.paraStart + from, s.paraStart + to).map((tb) => tb.toRect());
         }
         Rect? r;
-        for (final tb in boxes) {
-          final x = d.fromPara(tb.toRect().shift(shift));
+        for (final x in boxes.map(d.fromPara)) {
           r = r == null ? x : r.expandToInclude(x);
         }
-        return r ?? d.fromPara(Rect.fromLTWH(0, 0, 0, 0).shift(shift));
+        return r ?? d.fromPara(own?.toRow(Rect.zero) ?? Rect.zero);
       }
 
       final letter = tracked == null || s.mark ? 0.0 : it.track * p.emSize;
+      final ownLetter = p.letter * p.scaleX;
       final segs = tracked?[i];
       var spaced = gaps == null && !s.mark;
       final clusters = <DafExportBox>[];
       var at = 0, gi = 0;
       for (final g in text.characters) {
-        var e = 0.0;
+        var e = ownLetter;
         if (segs != null && gi < segs.length && segs[gi].$2) {
-          e = letter;
+          e += letter;
         } else if (g == ' ' && !s.mark && p.isGap(at, gaps)) {
-          e = wordSpacing;
+          e += spaces == null ? wordSpacing : (spaces[p.start + at] ?? 0) * p.scaleX;
           spaced = true;
         }
         clusters.add(DafExportBox(g, s.elStart + at, s.elStart + at + g.length, box(at, at + g.length), e));
@@ -840,7 +880,7 @@ class DafPreparedPage {
         }
         words.add(DafExportBox(text.substring(a, b), s.elStart + a, s.elStart + b, box(a, b), e));
       }
-      final rise = mark != null ? d.row.baseline - (d.offset.dy + mark.dy + mark.para.alphabeticBaseline) : 0.0;
+      final rise = own != null ? d.row.baseline - (d.offset.dy + own.dy + own.para.alphabeticBaseline) : 0.0;
       runs.add(
         DafExportRun(
           run: s.run,
@@ -854,7 +894,8 @@ class DafPreparedPage {
           fontWeight: p.weight,
           fontSize: p.fontSize,
           emSize: p.emSize,
-          letterSpacing: letter,
+          scaleX: p.scaleX,
+          letterSpacing: letter + ownLetter,
           wordSpacing: spaced ? wordSpacing : 0,
           isMark: s.mark,
           color: style.ink,
@@ -896,8 +937,8 @@ class DafPreparedPage {
     _recorded = false;
     for (final r in _drawn.expand((d) => d.rows)) {
       r.para.dispose();
-      for (final m in r.marks) {
-        m.para.dispose();
+      for (final o in r.owns) {
+        o.para.dispose();
       }
     }
     _drawn.clear();

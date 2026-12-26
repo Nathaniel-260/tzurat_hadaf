@@ -89,6 +89,65 @@ class DafPageFace {
       Object.hash(font, size, Object.hashAllUnordered([for (final f in features.entries) Object.hash(f.key, f.value)]));
 }
 
+/// The look of the runs that carry its name among their flags, in a page's `runStyles` ([DafPage.runStyles]).
+/// Each value that is set replaces what the run's other flags give; null leaves it to them.
+class DafRunStyle {
+  const DafRunStyle({this.font, this.size, this.rise, this.scaleX, this.track, this.gap});
+
+  /// A name as in [DafPage.fonts]. The run is drawn in that font at its regular weight; when the host lacks the
+  /// font, in the font and weight its other flags give.
+  final String? font;
+
+  /// The font size, in units of the element's font size ([DafElement.fontSize]).
+  final double? size;
+
+  /// The height of the run's baseline above the line's, in units of the element's font size.
+  final double? rise;
+
+  /// `sx`: the horizontal scale of the run's letters and spaces.
+  final double? scaleX;
+
+  /// Letter spacing, in em of the run's font size. Unlike [DafElement.track] it does not depend on justification.
+  final double? track;
+
+  /// The room between the run and what follows it, in em of the run's font size. Without it, 0.08 after a
+  /// reference mark (`mk`) and none after text.
+  final double? gap;
+
+  /// This style with the values [inner] sets replacing its own.
+  DafRunStyle merge(DafRunStyle inner) => DafRunStyle(
+    font: inner.font ?? font,
+    size: inner.size ?? size,
+    rise: inner.rise ?? rise,
+    scaleX: inner.scaleX ?? scaleX,
+    track: inner.track ?? track,
+    gap: inner.gap ?? gap,
+  );
+
+  /// The `runStyles` entry [DafPage.fromJson] reads.
+  Map<String, dynamic> toJson() => {
+    'font': ?font,
+    'size': ?size,
+    'rise': ?rise,
+    'sx': ?scaleX,
+    'track': ?track,
+    'gap': ?gap,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is DafRunStyle &&
+      other.font == font &&
+      other.size == size &&
+      other.rise == rise &&
+      other.scaleX == scaleX &&
+      other.track == track &&
+      other.gap == gap;
+
+  @override
+  int get hashCode => Object.hash(font, size, rise, scaleX, track, gap);
+}
+
 /// Public text address. [lineIndex] is zero-based in the source book.
 class DafTextSource {
   const DafTextSource({required this.ref, this.title, this.lineIndex});
@@ -104,7 +163,8 @@ class DafTextSource {
 ///
 /// Known flags: `b`, `lead`, `small`, `mk`, `cap`, `rashi`, `square` (the square font at regular weight and
 /// unchanged size), `title` (the title font, likewise) and `hang` (with `mk`, in a header or an enlarged word:
-/// the mark takes no width). Unknown flags are kept and ignored by the renderer.
+/// the mark takes no width). A flag can also be the name of one of the page's [DafPage.runStyles]. Unknown flags
+/// are kept and ignored by the renderer.
 class DafRun {
   const DafRun(this.text, this.flags, [this.source]) : unsourced = false, target = null;
 
@@ -231,7 +291,9 @@ class DafElement {
     this.streamOrder,
     this.fonts = const {},
     this.natural = false,
+    this.scaleX = 1,
     this.gaps = const [],
+    this.spaces = const [],
     this.rows = const [],
     this.pitch,
     this.diagram,
@@ -275,9 +337,17 @@ class DafElement {
   /// Optional `natural`: the letters keep their natural width (no squeeze, stretch, tracking or smaller font).
   final bool natural;
 
+  /// Optional `sx`: the horizontal scale of a [natural] line or heading (1: none, the default).
+  final double scaleX;
+
   /// Optional `gaps`: the only spaces that widen in a [natural] justified line or heading, as offsets into
   /// [text]. A host that replaces [runs] with text of other lengths must replace these and [rows] too.
   final List<int> gaps;
+
+  /// Optional `spaces`: the width of each space of [text] outside reference marks, in order, in a [natural] line or
+  /// heading that is not justified, in units of the letter size and before [scaleX]. Ignored when it does not have
+  /// a width for every space, such as after a host replaced [runs] with text of other words.
+  final List<double> spaces;
 
   /// Optional `rows`: the spaces where a heading breaks into another row, as offsets into [text].
   final List<int> rows;
@@ -341,7 +411,9 @@ class DafElement {
     int? streamOrder,
     Map<String, String>? fonts,
     bool? natural,
+    double? scaleX,
     List<int>? gaps,
+    List<double>? spaces,
     List<int>? rows,
     double? pitch,
     DafDiagram? diagram,
@@ -368,7 +440,9 @@ class DafElement {
     streamOrder: streamOrder ?? this.streamOrder,
     fonts: fonts ?? this.fonts,
     natural: natural ?? this.natural,
+    scaleX: scaleX ?? this.scaleX,
     gaps: gaps ?? this.gaps,
+    spaces: spaces ?? this.spaces,
     rows: rows ?? this.rows,
     pitch: pitch ?? this.pitch,
     diagram: diagram ?? this.diagram,
@@ -398,7 +472,9 @@ class DafElement {
     'so': ?streamOrder,
     if (fonts.isNotEmpty) 'fonts': fonts,
     if (natural) 'natural': true,
+    if (scaleX != 1) 'sx': scaleX,
     if (gaps.isNotEmpty) 'gaps': gaps,
+    if (spaces.isNotEmpty) 'spaces': spaces,
     if (rows.isNotEmpty) 'rows': rows,
     'pitch': ?pitch,
     'diagram': ?diagram?.toJson(),
@@ -421,6 +497,7 @@ class DafPage {
     this.track = 0,
     this.fonts = const {},
     this.faces = const {},
+    this.runStyles = const {},
     List<String> sources = const [],
     List<DafTextSource> sourceDetails = const [],
   }) : sourceDetails = sourceDetails.isNotEmpty || sources.isEmpty
@@ -463,6 +540,9 @@ class DafPage {
   /// [DafElement.fonts] use for them.
   final Map<String, DafPageFace> faces;
 
+  /// Optional `runStyles`: looks of runs, by the name a run has among its flags ([DafRun.flags]).
+  final Map<String, DafRunStyle> runStyles;
+
   /// The refs of [sourceDetails]. A page built with `sources` alone gets a [sourceDetails] entry per ref.
   late final List<String> sources = List.unmodifiable([for (final s in sourceDetails) s.ref]);
 
@@ -487,6 +567,7 @@ class DafPage {
     double? track,
     Map<String, String>? fonts,
     Map<String, DafPageFace>? faces,
+    Map<String, DafRunStyle>? runStyles,
     List<DafTextSource>? sourceDetails,
   }) => DafPage(
     tract: tract ?? this.tract,
@@ -501,6 +582,7 @@ class DafPage {
     track: track ?? this.track,
     fonts: fonts ?? this.fonts,
     faces: faces ?? this.faces,
+    runStyles: runStyles ?? this.runStyles,
     sourceDetails: sourceDetails ?? this.sourceDetails,
   );
 
@@ -520,6 +602,7 @@ class DafPage {
     if (track != 0) 'track': track,
     if (fonts.isNotEmpty) 'fonts': fonts,
     if (faces.isNotEmpty) 'faces': {for (final f in faces.entries) f.key: f.value.toJson()},
+    if (runStyles.isNotEmpty) 'runStyles': {for (final s in runStyles.entries) s.key: s.value.toJson()},
     if (sourceDetails.isNotEmpty) 'srcs': [for (final s in sourceDetails) s.toJson()],
     'els': [for (final e in elements) e.toJson()],
   };
@@ -570,6 +653,7 @@ class DafPage {
       track: track,
       fonts: _fonts(j['fonts'], 'page'),
       faces: _faces(j['faces']),
+      runStyles: _runStyles(j['runStyles']),
       sourceDetails: srcs is List
           ? [
               for (final s in srcs)
@@ -638,8 +722,47 @@ class DafPage {
     return DafPageFace(font: font, size: size, features: Map.unmodifiable(features.cast<String, int>()));
   }
 
+  /// The flags with a meaning of their own, which a run style cannot be named after.
+  static const _runFlags = {
+    'b',
+    'lead',
+    'small',
+    'mk',
+    'cap',
+    'rashi',
+    'square',
+    'title',
+    'hang',
+    'chapter',
+    'commentary-verse',
+  };
+
+  /// The `runStyles` table. Unknown keys are ignored.
+  static Map<String, DafRunStyle> _runStyles(Object? styles) {
+    if (styles == null) return const {};
+    if (styles is! Map<String, dynamic>) throw DafFormatException('page: "runStyles" must be an object');
+    return Map.unmodifiable({
+      for (final MapEntry(:key, :value) in styles.entries) key: _runStyle(key, value, 'runStyles["$key"]'),
+    });
+  }
+
+  static DafRunStyle _runStyle(String name, Object? s, String where) {
+    if (name.isEmpty || _runFlags.contains(name)) throw DafFormatException('$where: a run flag cannot name a style');
+    if (s is! Map<String, dynamic>) throw DafFormatException('$where must be an object');
+    final font = _optStr(s, 'font', where);
+    if (font != null && font.isEmpty) throw DafFormatException('$where: "font" must not be empty');
+    return DafRunStyle(
+      font: font,
+      size: _optRange(s, 'size', 0.05, 20, where),
+      rise: _optRange(s, 'rise', -20, 20, where),
+      scaleX: _optRange(s, 'sx', 0.25, 4, where),
+      track: _optRange(s, 'track', -0.5, 5, where),
+      gap: _optRange(s, 'gap', -1, 5, where),
+    );
+  }
+
   /// The element keys a style may not carry: they belong to one element.
-  static const _ownKeys = ['r', 'l', 't', 'so', 'ink', 'short', 'gaps', 'rows', 'runs', 'diagram', 's'];
+  static const _ownKeys = ['r', 'l', 't', 'so', 'ink', 'short', 'gaps', 'spaces', 'rows', 'runs', 'diagram', 's'];
 
   /// The `styles` table: element keys that elements share by index (`s`). Unknown keys are ignored.
   static List<Map<String, dynamic>> _styles(Object? styles) {
@@ -677,6 +800,21 @@ class DafPage {
       }
     }
     return out;
+  }
+
+  /// The `spaces` of an element: a width for each space of its text outside reference marks.
+  static List<double> _spaceWidths(Map<String, dynamic> e, List<DafRun> runs, String where) {
+    final widths = e['spaces'];
+    if (widths == null) return const [];
+    if (widths is! List || widths.any((x) => x is! num || !(x >= 0 && x <= 100))) {
+      throw DafFormatException('$where: "spaces" must be an array of numbers from 0 to 100');
+    }
+    if (widths.isEmpty) return const [];
+    final count = runs.fold(0, (n, r) => n + (r.flags.contains('mk') ? 0 : ' '.allMatches(r.text).length));
+    if (widths.length != count) {
+      throw DafFormatException('$where: "spaces" has ${widths.length} widths for the $count spaces of the text');
+    }
+    return List.unmodifiable([for (final x in widths) (x as num).toDouble()]);
   }
 
   static void _checkRule(Map<String, dynamic> e, List<Object?> classes, List<Object?> runs, String where) {
@@ -739,6 +877,15 @@ class DafPage {
         !(natural && textAlign == 'justify' && c.any((x) => const ['line', 'head', 'header'].contains(x)))) {
       throw DafFormatException('$where: "gaps" requires a natural justified line or heading');
     }
+    final scaleX = _optRange(e, 'sx', 0.25, 4, where) ?? 1;
+    final spaces = _spaceWidths(e, parsedRuns, where);
+    if ((scaleX != 1 || spaces.isNotEmpty) &&
+        !(natural && c.any((x) => const ['line', 'head', 'header'].contains(x)))) {
+      throw DafFormatException('$where: "sx" and "spaces" require a natural line or heading');
+    }
+    if (spaces.isNotEmpty && textAlign == 'justify') {
+      throw DafFormatException('$where: a justified line or heading cannot have "spaces"');
+    }
     final rows = _spaces(e, 'rows', parsedRuns, where);
     if (rows.isNotEmpty &&
         (!c.contains('head') ||
@@ -773,7 +920,9 @@ class DafPage {
       streamOrder: _optInt(e, 'so', where),
       fonts: _fonts(e['fonts'], where),
       natural: natural,
+      scaleX: scaleX,
       gaps: gaps,
+      spaces: spaces,
       rows: rows,
       pitch: pitch,
       runs: parsedRuns,
@@ -834,6 +983,12 @@ class DafPage {
     if (v == null) return null;
     if (v is! num) throw DafFormatException('$where: "$k" must be a number');
     return v.toDouble();
+  }
+
+  static double? _optRange(Map<String, dynamic> j, String k, double min, double max, String where) {
+    final v = _optNum(j, k, where);
+    if (v != null && !(v >= min && v <= max)) throw DafFormatException('$where: "$k" must be $min to $max');
+    return v;
   }
 
   static int? _optInt(Map<String, dynamic> j, String k, String where) {

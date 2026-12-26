@@ -94,10 +94,12 @@ compression it does not know.
   See [Faces](#faces).
 - **`styles`** (optional array, needs renderer 0.11.0): element keys shared by several elements. See
   [Styles](#styles).
+- **`runStyles`** (optional object, needs renderer 0.13.0): named looks of runs. See [Run styles](#run-styles).
 - **`srcs`** (optional array): the text addresses that runs point to, as anchors or as targets. See
   [Sources](#sources).
 - **Required page keys:** `v`, `tract`, `page`, `w`, `h`, `boldEm`, `leadEm`, `els` (`els` may be empty: two
-  pages of the Shas are blank). `srcs`, `stretch`, `rashiEm`, `track`, `fonts`, `faces` and `styles` are optional.
+  pages of the Shas are blank). `srcs`, `stretch`, `rashiEm`, `track`, `fonts`, `faces`, `styles` and
+  `runStyles` are optional.
   A reader refuses a page whose `v` is not an integer it knows.
 
 ### Faces
@@ -140,10 +142,43 @@ An element with `s` takes the keys of `styles[s]` (from 0). A key the element ca
 the style as a whole; `c` and `fonts` are not merged. With the style applied, every element must have `c`.
 
 These keys are allowed in a style: `c`, `w`, `h`, `dw`, `fs`, `bw`, `ta`, `jc`, `df`, `track`, `fonts`, `natural`,
-`pitch`, `dk`, `db`, `si`. Any other element key in a style (`r`, `l`, `t`, `so`, `ink`, `short`, `gaps`, `rows`,
-`runs`, `diagram`, `s`), or an `s` with no such style, makes the page invalid. A reader ignores keys it does not
+`pitch`, `sx`, `dk`, `db`, `si`. Any other element key in a style (`r`, `l`, `t`, `so`, `ink`, `short`, `gaps`, `spaces`,
+`rows`, `runs`, `diagram`, `s`), or an `s` with no such style, makes the page invalid. A reader ignores keys it does not
 know, as elsewhere in the page. The table only shortens the page: the page means the same as with every key
 written on its elements, and a program that writes a page back may write it so.
+
+### Run styles
+
+Needs renderer 0.13.0.
+
+```json
+{
+  "faces": {"bold": {"font": "Edition Bold", "size": 1}},
+  "runStyles": {
+    "opening": {"font": "bold", "size": 1.4},
+    "sign": {"font": "bold", "size": 0.45, "rise": 0.4, "gap": 0.2},
+    "tight": {"sx": 0.95, "track": 0.02}
+  },
+  "els": [{"c": ["line", "g"], "runs": [["תנו", ["opening"]], [" ", []], ["א", ["mk", "sign"]], ["רבנן", ["tight"]]]}]
+}
+```
+
+A run takes a style by carrying its name among its flags. Every key is optional, and one that is absent leaves the
+value the run's other flags give:
+
+| key | type | meaning |
+|---|---|---|
+| `font` | string | the font, named as in `fonts`. The run is drawn in it at regular weight; a bold cut is a font of its own. When the display program does not have it, the run keeps the font and weight of its other flags |
+| `size` | number | the font size, in units of the element's `fs`, from 0.05 to 20. It replaces the size the other flags give (`b`, `lead`, `small`, `mk`, `cap`, `rashi`) |
+| `rise` | number | the height of the run's baseline above the line's, in units of the element's `fs`, from -20 to 20; negative is below. On a mark (`mk`) it replaces the usual height |
+| `sx` | number | the horizontal scale of the run, its spaces included, from 0.25 to 4 |
+| `track` | number | letter spacing, in em of the run's font size, from -0.5 to 5. It is added at every letter and space of the run, before `sx`, on the side of the preceding text: on a run of one letter it is the room before it. It does not depend on justification |
+| `gap` | number | the room between the run and what follows it, in em of the run's font size, from -1 to 5. Without it, 0.08 after a mark (`mk`) and none after other text |
+
+When a run carries several styles, each key comes from the innermost style that sets it. A name cannot be empty or
+one of the flags this document defines (see [Runs](#runs)). A malformed entry or a value outside its range makes the
+page invalid; unknown keys are ignored. A style changes only the drawing: the text stays the same for selection,
+copying and search.
 
 ### Element
 
@@ -167,6 +202,8 @@ An element is one positioned line, heading or header of the page. Elements are i
 | `track` | number | optional local justified-line tracking budget in em; absent or null inherits the page budget; zero disables it |
 | `natural` | boolean | `true`: the letters keep their natural width (needs renderer 0.11.0, see below) |
 | `gaps` | array of integers | the only spaces that widen on a justified `natural` line or heading (needs renderer 0.11.0, see below) |
+| `sx` | number | the horizontal scale of a `natural` line or heading, from 0.25 to 4; default 1 (needs renderer 0.13.0, see below) |
+| `spaces` | array of numbers | the width of each space of a `natural` line or heading (needs renderer 0.13.0, see below) |
 | `rows` | array of integers | headings: the spaces at which the heading breaks into rows (needs renderer 0.11.0, see below) |
 | `pitch` | number | headings with `rows`: the distance between rows, in units of the font size; default 1.15 (needs renderer 0.11.0) |
 | `ink` | number | ink width hint |
@@ -200,6 +237,14 @@ An element is one positioned line, heading or header of the page. Elements are i
   of a space (U+0020) outside `mk` runs. It requires a line or a heading with `natural` and `"ta":"justify"`. In
   a heading with `rows`, a row without any of these spaces is not filled, and the space a row breaks at has no
   width even when it is listed.
+- **`sx`** (needs renderer 0.13.0): the whole line or heading, letters, spaces and marks, is scaled horizontally by this
+  factor from its aligned edge; heights stay. It requires `natural`. The place it is aligned in or fills is not
+  scaled.
+- **`spaces`** (needs renderer 0.13.0): the width of every space (U+0020) of the element's text outside `mk` runs, in
+  text order, in units of `fs` and before the element's `sx`; each is from 0 to 100, and there are exactly as many as
+  spaces. It replaces the width of the space in its font. The space a heading breaks at (`rows`) has its place in the
+  list, but no width. It requires a line or a heading with `natural`, and not `"ta":"justify"`. A display program
+  that replaces the text by one with another number of spaces ignores the list.
 - **`rows`** (needs renderer 0.11.0): UTF-16 offsets of spaces in the text of a heading (`head`), under the same rule
   for the offsets. The heading breaks into rows at each of them, so neither its first nor its last character can
   be one. It stays one text for selection, copying and search.
@@ -248,6 +293,7 @@ An element is one positioned line, heading or header of the page. Elements are i
   | `square` | the square font at regular weight; it does not change the size (needs renderer 0.11.0) |
   | `title` | the title font at regular weight; it does not change the size (needs renderer 0.11.0) |
   | `hang` | together with `mk`, in a page header or an enlarged word: the mark takes no width, so the word stays in its place. A mark that follows it directly is drawn beside it. In a header, and in an enlarged word with `"jc":"flex-start"`, it stands higher than a usual mark, above the word: it is centered in the height of the element like the word, by its own size, and raised from there by 0.85 of its size (needs renderer 0.11.0) |
+  | a name in `runStyles` | the look that style gives (needs renderer 0.13.0, see [Run styles](#run-styles)) |
   | `chapter` | the run is a chapter number; drawn exactly as without the flag (its other flags style it) |
   | `commentary-verse` | the run is a verse number inside a commentary; drawn exactly as without the flag |
 
@@ -393,6 +439,14 @@ is needed by a page with any of these:
 | `gaps`, `rows` | present and not empty |
 | the class `rule` | present |
 | `faces`, `styles` | present and not empty |
+
+Renderer 0.13.0 is needed by a page with any of these:
+
+| in the page | when |
+|---|---|
+| `runStyles` | present and not empty |
+| `spaces` | present and not empty |
+| `sx` | other than 1 |
 
 The versions that other keys need: a non-null `track` on an element needs 0.9.0, and diagrams (`v:2`) need 0.8.0.
 

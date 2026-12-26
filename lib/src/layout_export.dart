@@ -104,7 +104,8 @@ class DafExportLine {
   final Offset origin;
 
   /// The px added after each space (before [scaleX]), or only after the spaces in [gaps]; 0 for most lines. Each
-  /// row of a justified heading has its own.
+  /// row of a justified heading has its own. 0 too for a line that lists the width of each space
+  /// ([DafElement.spaces]): [DafExportBox.spacing] tells what each one adds.
   final double wordSpacing;
 
   /// The only spaces that take [wordSpacing], as offsets in [DafElement.text] (those of this [row]); empty: every
@@ -140,6 +141,7 @@ class DafExportRun {
     required this.fontWeight,
     required this.fontSize,
     required this.emSize,
+    this.scaleX = 1,
     required this.letterSpacing,
     required this.wordSpacing,
     required this.isMark,
@@ -183,24 +185,30 @@ class DafExportRun {
   /// before the size adjustment.
   final double emSize;
 
-  /// The px added after each tracked letter (before the line's scaleX); see [DafExportBox.spacing].
+  /// The run's own horizontal scale (`sx` of a run style), on top of the line's ([DafExportLine.scaleX]); 1 for
+  /// ordinary runs. Glyph advances are multiplied by both.
+  final double scaleX;
+
+  /// The px added after each tracked letter (before the line's scaleX), or after every letter and space of a run
+  /// whose style has a `track`; see [DafExportBox.spacing].
   final double letterSpacing;
 
   /// The px added after each space (before the line's scaleX), or only after those in the line's
   /// [DafExportLine.gaps]; [DafExportBox.spacing] tells it per space.
   final double wordSpacing;
 
-  /// A raised reference mark (`mk`), drawn in its own paragraph above the line's baseline.
+  /// A reference mark (`mk`), drawn in its own paragraph above the line's baseline.
   final bool isMark;
 
   /// The ink color the run is drawn in.
   final Color color;
 
-  /// y of this run's baseline: the line's, or the raised baseline of a mark.
+  /// y of this run's baseline: the line's, or the raised baseline of a mark or of a run style with a `rise`.
   final double baseline;
 
   /// How far this run's baseline is raised above the line's ([DafExportLine.baseline]), in page
-  /// coordinates (positive up): 0 for ordinary runs, the raise of a reference mark. A PDF can draw a mark
+  /// coordinates (positive up): 0 for ordinary runs, the raise of a reference mark or of a run style, which can
+  /// be negative. A PDF can draw a mark
   /// on its line with a text rise (`Ts`) of this value times the page scale, so text extraction keeps it
   /// in the line.
   final double rise;
@@ -233,7 +241,8 @@ class DafExportBox {
   final Rect rect;
 
   /// The spacing the paragraph added inside [rect], in px before the line's scaleX: the letter spacing of a
-  /// tracked letter or the word spacing of a space (0 when none; for a word, the sum over its letters). In
+  /// tracked letter or the word spacing of a space (0 when none; for a word, the sum over its letters). It is
+  /// negative for a space narrower than the font's ([DafElement.spaces]) or letters set closer. In
   /// right-to-left text the engine puts a letter's spacing at its right, so the glyph itself starts at
   /// `rect.left` and spans `rect.width - spacing * scaleX`.
   final double spacing;

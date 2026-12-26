@@ -80,6 +80,10 @@ class Piece {
     this.run = 0,
     this.start = 0,
     this.endsRow = false,
+    this.rise,
+    this.scaleX = 1,
+    this.letter = 0,
+    this.gap,
   });
   final String text;
   final DafFontRole role;
@@ -107,6 +111,21 @@ class Piece {
   /// The last character is the space a heading breaks at, held by a word joiner: no width.
   final bool endsRow;
 
+  /// The height of the baseline above the line's, in px, from a run style; null: that of the mark, or 0.
+  final double? rise;
+
+  /// The run's own horizontal scale.
+  final double scaleX;
+
+  /// The run's own letter spacing, in px.
+  final double letter;
+
+  /// The room after the run, in px, from a run style; null: the usual one, that of a mark or 0.
+  final double? gap;
+
+  /// Laid out as a placeholder in the line and drawn from a paragraph of its own.
+  bool get apart => mark || scaleX != 1 || (rise ?? 0) != 0 || (gap ?? 0) != 0;
+
   /// The part [from, to) of this piece; with [endsRow], its last character is the space of a row break.
   Piece part(int from, int to, {bool endsRow = false}) => Piece(
     endsRow ? '${text.substring(from, to - 1)}\u2060' : text.substring(from, to),
@@ -121,22 +140,26 @@ class Piece {
     run: run,
     start: start + from,
     endsRow: endsRow,
+    rise: rise,
+    scaleX: scaleX,
+    letter: letter,
+    gap: gap,
   );
 
   String get family => fonts.family(role);
   double get fontSize => emSize * fonts.sizeAdjust(role);
 
-  /// The height of a mark's baseline above the line's: .85em (own em), and [lift].
-  double get raise => 0.85 * emSize + lift;
+  /// The height of the baseline above the line's; without a [rise], a mark's is .85em (own em), and [lift].
+  double get raise => rise ?? (mark ? 0.85 * emSize + lift : 0);
 
-  /// margin-left: .08em.
-  double get gapLeft => joined ? 0 : 0.08 * emSize;
+  /// margin-left: the [gap]; without it a mark's is .08em.
+  double get gapLeft => gap ?? (mark && !joined ? 0.08 * emSize : 0);
 
   /// Whether the space at [i] of [text] takes the line's word spacing: every space, or only the [gaps]
   /// (offsets in the element's text).
   bool isGap(int i, Set<int>? gaps) => text.codeUnitAt(i) == 0x20 && (gaps == null || gaps.contains(start + i));
 
-  /// [spaceExtra] is the justification added to every space. Flutter's wordSpacing drops
+  /// [spaceExtra] is the justification added to every space, on top of [letter]. Flutter's wordSpacing drops
   /// spaces next to a font change, so the extra goes on runs that hold only spaces, as
   /// letterSpacing. Tracking uses the same letterSpacing on single letters.
   TextStyle style({double spaceExtra = 0, Color color = const Color(0xFF111111)}) => TextStyle(
@@ -144,7 +167,7 @@ class Piece {
     fontFamilyFallback: fonts.fallback,
     fontSize: fontSize,
     fontWeight: weight,
-    letterSpacing: spaceExtra == 0 ? null : spaceExtra,
+    letterSpacing: spaceExtra + letter == 0 ? null : spaceExtra + letter,
     fontFeatures: fonts.features(role).isEmpty ? null : fonts.features(role),
     color: color,
   );
@@ -225,13 +248,17 @@ enum Place { right, center, left }
 
 /// One row of an [Item]: its paragraph's content. A heading may have several, any other element has one.
 class ItemRow {
-  ItemRow(this.pieces, this.contentW, this.baseline, {this.wordSpacing = 0, this.gaps});
+  ItemRow(this.pieces, this.contentW, this.baseline, {this.wordSpacing = 0, this.gaps, this.spaces});
   final List<Piece> pieces;
   final double contentW, baseline;
   final double wordSpacing; // extra px per space
 
   /// The only spaces that take [wordSpacing] (offsets in the element's text), or null for all of them.
   final Set<int>? gaps;
+
+  /// The px added to each space (by its offset in the element's text) to give it the width the element lists
+  /// ([DafElement.spaces]), or null; [wordSpacing] is then 0.
+  final Map<int, double>? spaces;
 
   /// The paragraph the engine measured the row with, in [_measuredInk], when drawing it would build the same
   /// one (no word spacing, no tracking); the first [takeMeasured] owns it.
@@ -277,10 +304,11 @@ class Item {
     required this.height,
     this.track = 0,
     Set<int>? gaps,
+    Map<int, double>? spaces,
     this.inset = 0,
     this.frame,
     List<ItemRow>? rows,
-  }) : rows = rows ?? [ItemRow(pieces, contentW, baseline, wordSpacing: wordSpacing, gaps: gaps)];
+  }) : rows = rows ?? [ItemRow(pieces, contentW, baseline, wordSpacing: wordSpacing, gaps: gaps, spaces: spaces)];
 
   /// Index of the element in [DafPage.elements].
   final int index;
@@ -336,14 +364,16 @@ class PageLayout {
   }
 }
 
-/// Builds a single-line ui.Paragraph for [pieces]. Marks become placeholders. [track] is the letter
-/// spacing in em ([Item.track]); with [gaps] only those spaces take [wordSpacing] ([ItemRow.gaps]).
+/// Builds a single-line ui.Paragraph for [pieces]. Pieces drawn [Piece.apart], such as marks, become
+/// placeholders. [track] is the letter spacing in em ([Item.track]); with [gaps] only those spaces take
+/// [wordSpacing] ([ItemRow.gaps]); [spaces] are the px added to each space ([ItemRow.spaces]).
 ui.Paragraph buildLineParagraph(
   List<Piece> pieces,
   double wordSpacing, {
   required double width,
   double track = 0,
   Set<int>? gaps,
+  Map<int, double>? spaces,
   Color color = const Color(0xFF111111),
 }) {
   final b = ui.ParagraphBuilder(
@@ -352,34 +382,62 @@ ui.Paragraph buildLineParagraph(
   final segs = track > 0 ? trackSegments(pieces) : null;
   for (var i = 0; i < pieces.length; i++) {
     final p = pieces[i];
-    if (p.mark) {
-      final w = p.hang ? 0.0 : measurePiece(p) + p.gapLeft;
-      b.addPlaceholder(
-        w,
-        p.fontSize,
-        PlaceholderAlignment.baseline,
-        baseline: TextBaseline.alphabetic,
-        baselineOffset: p.fontSize * 0.8,
-      );
-    } else if (segs != null) {
-      _addTracked(b, p, segs[i], wordSpacing, track * p.emSize, color);
-    } else if (wordSpacing == 0) {
-      b.pushStyle(p.style(color: color).getTextStyle());
-      b.addText(p.text);
-      b.pop();
-    } else if (gaps != null) {
-      _addSpans(b, p, [for (var k = 0; k < p.text.length; k++) (p.text[k], p.isGap(k, gaps) ? wordSpacing : 0)], color);
-    } else {
-      for (final (t, sp) in p.spaceRuns()) {
-        b.pushStyle(p.style(spaceExtra: sp ? wordSpacing : 0, color: color).getTextStyle());
-        b.addText(t);
-        b.pop();
-      }
+    if (!p.apart) {
+      _addPiece(b, p, wordSpacing, track, segs?[i], gaps, spaces, color);
+      continue;
     }
+    final double w;
+    if (p.mark) {
+      w = p.hang ? 0.0 : math.max(0.0, measurePiece(p) * p.scaleX + p.gapLeft);
+    } else {
+      final own = apartParagraph(p, wordSpacing, track: track, segs: segs?[i], gaps: gaps, spaces: spaces);
+      w = math.max(0.0, own.maxIntrinsicWidth * p.scaleX + p.gapLeft);
+      own.dispose();
+    }
+    b.addPlaceholder(
+      w,
+      p.fontSize,
+      PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      baselineOffset: p.fontSize * 0.8,
+    );
   }
   final para = b.build();
   para.layout(ui.ParagraphConstraints(width: width));
   return para;
+}
+
+/// Adds the text of [p] with the spacing of its line ([buildLineParagraph]); [segs] are its [trackSegments].
+void _addPiece(
+  ui.ParagraphBuilder b,
+  Piece p,
+  double wordSpacing,
+  double track,
+  List<(String, bool)>? segs,
+  Set<int>? gaps,
+  Map<int, double>? spaces,
+  Color color,
+) {
+  if (segs != null) {
+    _addTracked(b, p, segs, wordSpacing, track * p.emSize, color);
+  } else if (spaces != null) {
+    // the space a row breaks at is a joiner here, and takes no width
+    _addSpans(b, p, [
+      for (var k = 0; k < p.text.length; k++) (p.text[k], p.isGap(k, null) ? spaces[p.start + k] ?? 0 : 0),
+    ], color);
+  } else if (wordSpacing == 0) {
+    b.pushStyle(p.style(color: color).getTextStyle());
+    b.addText(p.text);
+    b.pop();
+  } else if (gaps != null) {
+    _addSpans(b, p, [for (var k = 0; k < p.text.length; k++) (p.text[k], p.isGap(k, gaps) ? wordSpacing : 0)], color);
+  } else {
+    for (final (t, sp) in p.spaceRuns()) {
+      b.pushStyle(p.style(spaceExtra: sp ? wordSpacing : 0, color: color).getTextStyle());
+      b.addText(t);
+      b.pop();
+    }
+  }
 }
 
 /// Adds [p] with [letter] px after its tracked letters and [wordSpacing] px after each space.
@@ -422,7 +480,8 @@ String _featureKey(DafFonts fonts, DafFontRole role) =>
 /// Advance width of a single piece (used for marks).
 double measurePiece(Piece p) {
   final key =
-      '${p.text}|${p.family}|${p.fonts.fallback.join(',')}|${p.weight.value}|${p.fontSize}|${_featureKey(p.fonts, p.role)}';
+      '${p.text}|${p.family}|${p.fonts.fallback.join(',')}|${p.weight.value}|${p.fontSize}|${p.letter}|'
+      '${_featureKey(p.fonts, p.role)}';
   return _markWidths.putIfAbsent(key, () {
     final b = ui.ParagraphBuilder(ui.ParagraphStyle(textDirection: TextDirection.rtl))
       ..pushStyle(p.style().getTextStyle())
@@ -440,14 +499,25 @@ void clearMeasureCaches() {
   _spaceEm.clear();
 }
 
-/// Single-line paragraph for a mark (sup.mk), drawn at its placeholder box.
-ui.Paragraph markParagraph(Piece p, {Color color = const Color(0xFF111111)}) {
-  final b = ui.ParagraphBuilder(ui.ParagraphStyle(textDirection: TextDirection.rtl))
-    ..pushStyle(p.style(color: color).getTextStyle())
-    ..addText(p.text);
+/// Single-line paragraph for a piece drawn [Piece.apart], such as a mark (sup.mk), at its placeholder box and before
+/// its [Piece.scaleX]. Text takes the spacing of its line ([buildLineParagraph]), whatever its own scale. It ends at the
+/// right edge of the paragraph, which can be wider than the text.
+ui.Paragraph apartParagraph(
+  Piece p,
+  double wordSpacing, {
+  double track = 0,
+  List<(String, bool)>? segs,
+  Set<int>? gaps,
+  Map<int, double>? spaces,
+  Color color = const Color(0xFF111111),
+}) {
+  final b = ui.ParagraphBuilder(ui.ParagraphStyle(textDirection: TextDirection.rtl));
+  _addPiece(b, p, wordSpacing / p.scaleX, track / p.scaleX, segs, gaps, spaces, color);
   final paragraph = b.build()..layout(const ui.ParagraphConstraints(width: double.infinity));
-  // RTL text needs a finite alignment edge when painted. Infinity is only for measuring.
-  paragraph.layout(ui.ParagraphConstraints(width: paragraph.maxIntrinsicWidth));
+  // RTL text needs a finite alignment edge when painted. Infinity is only for measuring. In a paragraph as wide as
+  // its text the engine draws a line that begins with a spaced letter too far right, by half the spacing.
+  final slack = p.mark && p.letter == 0 ? 0 : 2;
+  paragraph.layout(ui.ParagraphConstraints(width: paragraph.maxIntrinsicWidth + slack));
   return paragraph;
 }
 
@@ -459,6 +529,7 @@ class Engine {
     this.width,
     this.fonts, {
     this.elementFonts,
+    this.faceOf,
     this.ink = const Color(0xFF111111),
     this.keepMeasured = false,
   }) : maxStretch = page.stretch.clamp(1.0, kDafMaxLetterStretch),
@@ -471,6 +542,7 @@ class Engine {
     width,
     style.fontsFor(page),
     elementFonts: (el) => style.fontsFor(page, el),
+    faceOf: (name) => style.faceFor(page, name),
     ink: style.ink,
     keepMeasured: keepMeasured,
   );
@@ -496,6 +568,9 @@ class Engine {
 
   /// Resolves an element's own `fonts` (`DafStyle.fontsFor(page, el)`); null: elements use [fonts].
   final DafFonts Function(DafElement)? elementFonts;
+
+  /// Resolves the `font` of a run style (`DafStyle.faceFor`); null: none is available.
+  final DafFace? Function(String)? faceOf;
   final stats = <String, num>{};
 
   /// The fonts [el] is measured and drawn with.
@@ -588,6 +663,16 @@ class Engine {
       }
       // Marks and small text inside the gloss keep their own size, as in the print.
       if (gloss && !ownSize) size *= rashiScale;
+      final own = runStyle(r);
+      var runFonts = fonts;
+      if (own?.font case final name?) {
+        final face = faceOf?.call(name);
+        if (face != null) {
+          runFonts = fonts.withFace(role, face);
+          w = FontWeight.w400;
+        }
+      }
+      if (own?.size case final em?) size = em * cssFs;
       final hang = mark && hangs && r.flags.contains('hang');
       final next = i + 1 < el.runs.length ? el.runs[i + 1] : null;
       out.add(
@@ -596,18 +681,53 @@ class Engine {
           role,
           w,
           size,
-          fonts,
+          runFonts,
           mark: mark,
           hang: hang,
           lift: hang && apart ? (fonts.baseline(role0) - 0.5) * cssFs - (fonts.baseline(role) - 0.5) * size : 0,
           joined: mark && next != null && next.flags.contains('mk') && (r.target != null || next.target != null),
           run: i,
           start: start,
+          rise: own?.rise == null ? null : own!.rise! * cssFs,
+          scaleX: own?.scaleX ?? 1,
+          letter: (own?.track ?? 0) * size,
+          gap: own?.gap == null ? null : own!.gap! * size,
         ),
       );
       start += r.text.length;
     }
     return out;
+  }
+
+  /// The page's run styles among the flags of [r], the innermost winning; null: none.
+  DafRunStyle? runStyle(DafRun r) {
+    if (page.runStyles.isEmpty) return null;
+    DafRunStyle? out;
+    for (final f in r.flags) {
+      final style = page.runStyles[f];
+      if (style != null) out = out?.merge(style) ?? style;
+    }
+    return out;
+  }
+
+  /// The px that bring each space of [ps] to the width [el] lists for it ([DafElement.spaces]), by offset; null
+  /// when it lists none, or not one for each space of its text.
+  static Map<int, double>? _listedSpaces(DafElement el, List<Piece> ps, double cssFs) {
+    if (!el.natural || el.spaces.isEmpty) return null;
+    final out = <int, double>{};
+    var n = 0;
+    for (final p in ps) {
+      if (p.mark) continue;
+      final text = el.runs[p.run].text;
+      for (var k = 0; k < p.text.length; k++) {
+        if (text.codeUnitAt(k) != 0x20) continue;
+        if (n == el.spaces.length) return null;
+        final width = el.spaces[n++] * cssFs;
+        // a space before joiners is drawn as one, without width, but the list counts it
+        if (p.isGap(k, null)) out[p.start + k] = width / p.scaleX - measurePiece(p.part(k, k + 1));
+      }
+    }
+    return n == el.spaces.length ? out : null;
   }
 
   /// The [offsets] that are a space of the text of [ps]. Others, left over when a host replaced the text, do
@@ -662,8 +782,8 @@ class Engine {
     });
   }
 
-  double natural(List<Piece> ps) {
-    final para = buildLineParagraph(ps, 0, width: double.infinity, color: ink);
+  double natural(List<Piece> ps, [Map<int, double>? spaces]) {
+    final para = buildLineParagraph(ps, 0, width: double.infinity, spaces: spaces, color: ink);
     final w = para.maxIntrinsicWidth;
     if (keepMeasured) {
       _measuring[ps]?.dispose();
@@ -798,7 +918,8 @@ class Engine {
       final target = (el.dataW ?? 0) / 100 * pw;
       final right = pw - (el.right ?? 0) / 100 * pw;
       final spaces = countSpaces(ps);
-      final nat = natural(ps);
+      final listedSpaces = _listedSpaces(el, ps, cssFs);
+      final nat = natural(ps, listedSpaces);
       final dropword = el.has('dropword');
       final baseline = dropword
           ? top + (h - cssFs) / 2 + fonts.baseline(role) * cssFs
@@ -828,6 +949,7 @@ class Engine {
         height: h,
         track: tr,
         gaps: gaps,
+        spaces: listedSpaces,
       );
       final explicitAlign = switch (el.textAlign) {
         'left' => Place.left,
@@ -837,18 +959,20 @@ class Engine {
       };
       final explicitJustify = el.textAlign == 'justify';
       if (el.natural) {
-        // its place is the target width, or the box when it has none
-        final place = target > 0 ? target : (el.width ?? 0) / 100 * pw;
-        if (place > 0 && nat > place + 1) _overflowing.add(DafOverflowLine(index, nat, place));
+        // its place is the target width, or the box when it has none; the widths are before its scale
+        final sx = el.scaleX;
+        final place = (target > 0 ? target : (el.width ?? 0) / 100 * pw) / sx;
+        if (place > 0 && nat * sx > place * sx + 1) _overflowing.add(DafOverflowLine(index, nat * sx, place * sx));
         final listed = _spacesAt(ps, el.gaps);
         final gaps = listed.isEmpty ? null : listed;
-        final ws = explicitJustify ? _fill(ps, nat, target, gaps) : 0.0;
+        final ws = explicitJustify ? _fill(ps, nat, target / sx, gaps) : 0.0;
         items.add(
           mk(
             boxW: math.max(place, nat),
-            contentW: ws > 0 ? target : nat,
+            contentW: ws > 0 ? target / sx : nat,
             align: explicitAlign ?? Place.right,
             ws: ws,
+            sx: sx,
             gaps: ws > 0 ? gaps : null,
           ),
         );
@@ -950,14 +1074,16 @@ class Engine {
           ? const <int>{}
           : _spacesAt(ps, el.rows).difference({0, el.text.length - 1}); // no empty first or last row
       var rows = _splitRows(ps, breaks);
-      var widths = [for (final row in rows) natural(row)];
+      final listedSpaces = _listedSpaces(el, ps, fs);
+      final sx = el.natural ? el.scaleX : 1.0;
+      var widths = [for (final row in rows) natural(row, listedSpaces)];
       final nat0 = widths.reduce(math.max);
       var nat = nat0;
       final w = el.width != null ? el.width! / 100 * pw : null;
       final bw = el.borderWidth != null ? el.borderWidth! / 100 * pw : 0.0;
       final fit = el.isHeader || el.has('fit');
       if (el.natural) {
-        if (w != null && nat > w - 2 * bw + 1) _overflowing.add(DafOverflowLine(index, nat, w - 2 * bw));
+        if (w != null && nat * sx > w - 2 * bw + 1) _overflowing.add(DafOverflowLine(index, nat * sx, w - 2 * bw));
       } else if (fit && w != null) {
         final client = w - 2 * bw;
         final pad = el.isHeader ? 0.2 : 0.0;
@@ -972,9 +1098,9 @@ class Engine {
           nat = widths.reduce(math.max);
         }
       }
-      final place = w ?? nat;
-      final inset = el.natural ? bw : 0.0;
-      final boxW = el.natural ? math.max(place, nat + 2 * bw) : place;
+      final place = w ?? nat * sx;
+      final inset = el.natural ? bw / sx : 0.0;
+      final boxW = el.natural ? math.max(place / sx, nat + 2 * inset) : place;
       final double right = el.right != null ? pw - el.right! / 100 * pw : (el.left ?? 0) / 100 * pw + place;
       final ta = el.textAlign ?? (el.has('daf') || el.natural ? 'right' : 'center');
       final align = switch (ta) {
@@ -983,15 +1109,15 @@ class Engine {
         'justify' when el.natural => Place.right,
         _ => Place.center,
       };
-      // the width a natural justified heading fills; 0: none
-      final target = ta == 'justify' && el.natural && w != null ? w - 2 * bw : 0.0;
+      // the width a natural justified heading fills, before its scale; 0: none
+      final target = ta == 'justify' && el.natural && w != null ? (w - 2 * bw) / sx : 0.0;
       // when the heading lists gaps, a row without any of them is not filled
       final listed = target > 0 && _spacesAt(ps, el.gaps).isNotEmpty;
       ItemRow itemRow(int i, double baseline) {
         final row = rows[i];
         final gaps = listed ? _spacesAt(row, el.gaps) : null;
         final ws = _fill(row, widths[i], target, gaps);
-        return ItemRow(row, ws > 0 ? target : widths[i], baseline, wordSpacing: ws, gaps: gaps);
+        return ItemRow(row, ws > 0 ? target : widths[i], baseline, wordSpacing: ws, gaps: gaps, spaces: listedSpaces);
       }
 
       final baseline = el.isHeader ? top + (h - fs) / 2 + fonts.baseline(role) * fs : top + fonts.baseline(role) * fs;
@@ -1006,7 +1132,7 @@ class Engine {
           boxW: boxW,
           contentW: nat,
           align: align,
-          scaleX: 1,
+          scaleX: sx,
           baseline: baseline,
           top: top,
           height: h,

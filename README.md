@@ -187,7 +187,10 @@ prepared.dispose();
   `short`, `runs`); `text` is the concatenation of its runs. Since 0.11.0: `natural` (letters at their natural
   width), `gaps` (the only spaces that widen when justified), `rows` and `pitch` (the rows of a heading) and `isRule` (a
   separator line). `gaps` and `rows` are offsets into `text`: a host that replaces the runs with text of other
-  lengths must replace them too.
+  lengths must replace them too. Since 0.13.0: `scaleX` (`sx`, the horizontal scale of a natural line) and `spaces` (the
+  width of each of its spaces, ignored when a host's text has another number of them).
+- `DafPage.runStyles`: named looks of runs (`DafRunStyle`: `font`, `size`, `rise`, `scaleX`, `track`, `gap`). A run
+  takes one by its name in `DafRun.flags`. `DafStyle.missingFaces` reports the fonts they name too.
 - `DafPage.faces`: the page's own font names (`DafPageFace`: `font`, `size`, `features`; see Fonts). The page's
   table of `styles` is resolved when it is read: each element has its final values, and `toJson()` writes them on
   the elements, so a page with `styles` comes back equivalent but not byte for byte the same.
@@ -236,7 +239,8 @@ prepared.dispose();
 - `DafLayout.overflowLines`: the `natural` lines and headings that are wider than their place. They are drawn at
   their full width, not squeezed, so a check of the pages can find them here.
 - `DafPreparedPage.fromLayout(layout)` / `DafPreparedPage.prepare(page, {style, layoutWidth})`:
-  one `ui.Paragraph` per element, or one per row of a heading with `rows`, and one more per reference mark. Must
+  one `ui.Paragraph` per element, or one per row of a heading with `rows`, and one more per reference mark and per
+  run whose style has a `rise`, an `sx` or a `gap`. Must
   run on the UI isolate; do it outside the frame (the cache does). Call `dispose()` when done.
 - Pages are laid out at `layoutWidth` (default `kDafLayoutWidth` = 1000 logical px) and drawn
   scaled to the widget's size.
@@ -390,7 +394,7 @@ a `MaterialApp` sets to the theme's text cursor color (its primary color unless
 `textSelectionTheme.cursorColor` is set). A nested `Theme` or `TextSelectionTheme` passes on its cursor color
 only when it sets one: a nested `Theme` that changes only `colorScheme.primary` does not recolor the handles.
 
-**Versions**: `kDafRendererVersion` (the package version, '0.12.1'), `kDafMaxPageFormatVersion` (the highest page
+**Versions**: `kDafRendererVersion` (the package version, '0.13.0'), `kDafMaxPageFormatVersion` (the highest page
 `v` it reads, 2) and `dafRendererSupports(minimum)`: an edition whose recipe needs a newer renderer
 (`dafRendererSupports(edition.minRenderer) == false`) can be refused before its pages are drawn differently.
 
@@ -422,7 +426,8 @@ draw it into `dst` (a translation and a uniform scale of `dst.width / layoutWidt
    tracked letters and the `wordSpacing` after spaces (px before `scaleX`; when the line's `gaps` is not empty, only
    after the spaces at those offsets), the `fontFeatures` to shape it with
    (from the page's `faces`), `isMark` and the run's
-   `baseline` (a mark's is raised).
+   `baseline` (a mark's is raised, and so is a run's whose style has a `rise`). A run whose style has an `sx` gives it as
+   its own `scaleX`: its glyphs are scaled by it and by the line's. Its `spacing` values already include it.
 
 Each run has `clusters` (one box per grapheme cluster, a letter with its marks) and `words` (one per word), as
 laid out by the paragraph that paints them: `rect` in page coordinates after `scaleX` (horizontally the

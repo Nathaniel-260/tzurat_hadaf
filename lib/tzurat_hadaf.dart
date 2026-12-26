@@ -46,6 +46,7 @@ export 'src/model.dart'
         DafPageFace,
         DafRun,
         DafRunSource,
+        DafRunStyle,
         DafTextSource,
         DafVersionException,
         kDafFormatVersion,

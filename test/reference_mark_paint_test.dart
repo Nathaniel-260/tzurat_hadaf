@@ -27,7 +27,7 @@ void main() {
     for (final role in DafFontRole.values) {
       for (final text in ['א', 'אב', 'דה', 'א\u05b0']) {
         final piece = Piece(text, role, FontWeight.w400, 24, fonts, mark: true);
-        final paragraph = markParagraph(piece);
+        final paragraph = apartParagraph(piece, 0);
         expect(paragraph.width.isFinite, isTrue, reason: '$role $text');
         expect(paragraph.width, closeTo(paragraph.maxIntrinsicWidth, .001));
         expect(paragraph.getBoxesForRange(0, text.length), isNotEmpty);

@@ -299,28 +299,32 @@ class DafStyle {
   DafFonts fontsFor(DafPage page, [DafElement? element]) {
     var result = fonts;
     for (final role in DafFontRole.values) {
-      final face = _face(page, page.fonts[role.name]);
+      final face = faceFor(page, page.fonts[role.name]);
       if (face != null) result = result.withFace(role, face);
     }
     if (element == null) return result;
     for (final role in DafFontRole.values) {
-      final face = _face(page, element.fonts[role.name]);
+      final face = faceFor(page, element.fonts[role.name]);
       if (face != null) result = result.withFace(role, face);
     }
     return result;
   }
 
-  /// The host's face for [name] in [page], or null when the host lacks the font.
-  DafFace? _face(DafPage page, String? name) {
+  /// The host's face for [name], a name [page] uses in its `fonts` or `runStyles`; null when the host lacks the font.
+  DafFace? faceFor(DafPage page, String? name) {
     final own = page.faces[name];
     return own == null ? faces[name] : faces[own.font]?._forPage(own);
   }
 
-  /// The font names [page] and its elements ask for, directly or through the page's `faces`
+  /// The font names [page], its elements and its run styles ask for, directly or through the page's `faces`
   /// ([DafPageFace.font]), that [faces] does not have. Those roles are drawn with the page's or the host's
   /// fonts, so the lines may not keep their measured widths; a host can decline such a page instead.
   Set<String> missingFaces(DafPage page) => {
-    for (final names in [page.fonts.values, for (final element in page.elements) element.fonts.values])
+    for (final names in [
+      page.fonts.values,
+      for (final element in page.elements) element.fonts.values,
+      [for (final style in page.runStyles.values) ?style.font],
+    ])
       for (final name in names)
         if (page.faces[name]?.font ?? name case final font when !faces.containsKey(font)) font,
   };

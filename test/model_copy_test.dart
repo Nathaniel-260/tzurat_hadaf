@@ -28,6 +28,10 @@ Map<String, dynamic> everyKeyPage() => {
     },
     'C': {'font': 'G'},
   },
+  'runStyles': {
+    'word': {'font': 'A', 'size': 1.4, 'rise': -0.05, 'sx': 0.9, 'track': 0.02, 'gap': 0.1},
+    'plain': <String, Object?>{},
+  },
   'srcs': [
     {'ref': 'ברכות ב א', 'title': 'ברכות', 'lineIndex': 3},
     {'ref': 'רש"י ברכות ב א'},
@@ -101,6 +105,24 @@ Map<String, dynamic> everyKeyPage() => {
           'הדרן עלך',
           ['title'],
         ],
+      ],
+    },
+    {
+      'c': ['line', 'g'],
+      'ta': 'right',
+      'natural': true,
+      'sx': 0.97,
+      'spaces': [0.4, 0, 0.25],
+      'runs': [
+        [
+          'אמר רב',
+          ['b', 'word'],
+        ],
+        [
+          'א ב',
+          ['mk'],
+        ],
+        [' יוסף ', <String>[]],
       ],
     },
     {
@@ -180,6 +202,7 @@ void main() {
       track: 0.1,
       fonts: const {'square': 'Z'},
       faces: const {'Z': DafPageFace(font: 'H', size: 2)},
+      runStyles: const {'z': DafRunStyle(size: 2)},
       sourceDetails: o.sourceDetails,
       elements: [
         e.copyWith(
@@ -204,7 +227,9 @@ void main() {
           streamOrder: 9,
           fonts: const {'title': 'Q'},
           natural: false,
+          scaleX: 1.1,
           gaps: const [1],
+          spaces: const [0.5],
           rows: const [2],
           pitch: 1.5,
           diagram: d.diagram,
@@ -231,6 +256,9 @@ void main() {
         'faces': {
           'Z': {'font': 'H', 'size': 2},
         },
+        'runStyles': {
+          'z': {'size': 2},
+        },
         'srcs': diagramPage()['srcs'],
         'els': [
           {
@@ -254,7 +282,9 @@ void main() {
             'si': 'bg',
             'so': 9,
             'fonts': {'title': 'Q'},
+            'sx': 1.1,
             'gaps': [1],
+            'spaces': [0.5],
             'rows': [2],
             'pitch': 1.5,
             'diagram': (diagramPage()['els'] as List).single['diagram'],
