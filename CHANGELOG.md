@@ -1,3 +1,17 @@
+## 0.13.0
+
+New optional keys of the page format, all described in DAF-FORMAT. Page payload versions and storage formats are
+unchanged, and pages without these keys draw pixel for pixel as in 0.12.1. A page that uses any of them requires
+renderer 0.13.0: older readers ignore the new keys, so a host must check the version.
+
+- `runStyles` (page): named looks of runs. A run that carries the name among its flags takes the style's `font`,
+  `size`, `rise`, horizontal scale (`sx`), letter spacing (`track`) and the room after it (`gap`), also on reference
+  marks. `DafPage.runStyles`, `DafRunStyle`; `DafStyle.missingFaces` includes the fonts they name.
+- `spaces` (element): the width of each space of a `natural` line or heading. `DafElement.spaces`.
+- `sx` (element): the horizontal scale of a `natural` line or heading. `DafElement.scaleX`.
+- `DafExportRun.scaleX`: a run's own horizontal scale, on top of its line's. A host that draws the export must apply
+  it; it is 1 on every page without run styles. A run's `rise` can now be other than 0 without `isMark`.
+
 ## 0.12.1
 
 The first published 0.12 release (0.12.0 was tagged, but its CI run failed before publishing).
