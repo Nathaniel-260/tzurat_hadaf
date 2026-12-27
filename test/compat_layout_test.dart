@@ -1,8 +1,8 @@
 // Pages without the keys of 0.13.0 are laid out as renderer 0.12.1 laid them out. Its layout is kept in
 // compat_layout_0.12.1.json, in the test font, so that it does not depend on the host's fonts.
 //
-// It was recorded on macOS. On Linux the engine rounds the width of every glyph to 1/64 px, so there a line may be
-// off by half of that per character.
+// It was recorded on macOS. On Linux the engine cuts the size of the font down to a multiple of 1/64 px, so there a
+// line may be off by as much per character.
 //
 // To record it again, copy this file and compat_page.dart into a checkout of v0.12.1 and run the test there with
 // TZURAT_RECORD_LAYOUT=1.
@@ -83,7 +83,7 @@ void main() {
       final now = _record(page());
       expect(now.length, before.length);
       for (final (i, (characters, line)) in now.indexed) {
-        final off = Platform.isMacOS ? 0.01 : 0.01 + characters / 128;
+        final off = Platform.isMacOS ? 0.01 : 0.01 + characters / 64;
         expect(line, [for (final v in before[i]) closeTo(v as num, off)], reason: 'line $i');
       }
     }, skip: !fontsAvailable);
