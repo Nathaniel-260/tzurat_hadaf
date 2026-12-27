@@ -117,7 +117,7 @@ class Piece {
   /// The run's own horizontal scale.
   final double scaleX;
 
-  /// The run's own letter spacing, in px.
+  /// The run's own letter spacing, in px; see [letterAfter] for the characters that take it.
   final double letter;
 
   /// The room after the run, in px, from a run style; null: the usual one, that of a mark or 0.
@@ -126,8 +126,9 @@ class Piece {
   /// Laid out as a placeholder in the line and drawn from a paragraph of its own.
   bool get apart => mark || scaleX != 1 || (rise ?? 0) != 0 || (gap ?? 0) != 0;
 
-  /// The part [from, to) of this piece; with [endsRow], its last character is the space of a row break.
-  Piece part(int from, int to, {bool endsRow = false}) => Piece(
+  /// The part [from, to) of this piece; with [endsRow], its last character is the space of a row break. The
+  /// [gap] stays after the end of the run; with [closed], nothing follows and there is none.
+  Piece part(int from, int to, {bool endsRow = false, bool closed = false}) => Piece(
     endsRow ? '${text.substring(from, to - 1)}\u2060' : text.substring(from, to),
     role,
     weight,
@@ -139,11 +140,11 @@ class Piece {
     joined: joined,
     run: run,
     start: start + from,
-    endsRow: endsRow,
+    endsRow: endsRow || (this.endsRow && to == text.length),
     rise: rise,
     scaleX: scaleX,
     letter: letter,
-    gap: gap,
+    gap: closed || to < text.length ? 0 : gap,
   );
 
   String get family => fonts.family(role);
@@ -159,15 +160,21 @@ class Piece {
   /// (offsets in the element's text).
   bool isGap(int i, Set<int>? gaps) => text.codeUnitAt(i) == 0x20 && (gaps == null || gaps.contains(start + i));
 
-  /// [spaceExtra] is the justification added to every space, on top of [letter]. Flutter's wordSpacing drops
-  /// spaces next to a font change, so the extra goes on runs that hold only spaces, as
-  /// letterSpacing. Tracking uses the same letterSpacing on single letters.
+  /// [letter] after the character [g] of the text. A letter with marks takes none, for the reason [trackSegments]
+  /// gives, nor does a character without width, such as a word joiner: every other one does, also a space.
+  double letterAfter(String g) => letter != 0 && _single.hasMatch(g) && !_hasBuiltInMarks(g.runes.first) ? letter : 0;
+
+  static final _single = RegExp(r'^[^\p{M}\p{Cc}\p{Cf}]$', unicode: true);
+
+  /// [spaceExtra] is the px after each character. Flutter's wordSpacing drops spaces next to a font change, so
+  /// justification goes on runs that hold only spaces, as letterSpacing. Tracking uses the same letterSpacing on
+  /// single letters.
   TextStyle style({double spaceExtra = 0, Color color = const Color(0xFF111111)}) => TextStyle(
     fontFamily: family,
     fontFamilyFallback: fonts.fallback,
     fontSize: fontSize,
     fontWeight: weight,
-    letterSpacing: spaceExtra + letter == 0 ? null : spaceExtra + letter,
+    letterSpacing: spaceExtra == 0 ? null : spaceExtra,
     fontFeatures: fonts.features(role).isEmpty ? null : fonts.features(role),
     color: color,
   );
@@ -407,6 +414,31 @@ ui.Paragraph buildLineParagraph(
   return para;
 }
 
+/// The characters of [p] with the px after each, before [Piece.scaleX]: its own [Piece.letterAfter], and the
+/// spacing of its line as [apartParagraph] takes it.
+List<(String, double)> spacedText(
+  Piece p,
+  double wordSpacing, {
+  double track = 0,
+  List<(String, bool)>? segs,
+  Set<int>? gaps,
+  Map<int, double>? spaces,
+}) {
+  final out = <(String, double)>[];
+  var at = 0;
+  for (final (i, g) in p.text.characters.indexed) {
+    var extra = p.letterAfter(g);
+    if (segs != null && segs[i].$2) {
+      extra += track * p.emSize;
+    } else if (g == ' ' && p.isGap(at, gaps)) {
+      extra += spaces == null ? wordSpacing : spaces[p.start + at] ?? 0;
+    }
+    out.add((g, extra));
+    at += g.length;
+  }
+  return out;
+}
+
 /// Adds the text of [p] with the spacing of its line ([buildLineParagraph]); [segs] are its [trackSegments].
 void _addPiece(
   ui.ParagraphBuilder b,
@@ -418,7 +450,10 @@ void _addPiece(
   Map<int, double>? spaces,
   Color color,
 ) {
-  if (segs != null) {
+  if (p.letter != 0) {
+    final spans = spacedText(p, wordSpacing, track: track, segs: segs, gaps: gaps, spaces: spaces);
+    _addSpans(b, p, spans, color);
+  } else if (segs != null) {
     _addTracked(b, p, segs, wordSpacing, track * p.emSize, color);
   } else if (spaces != null) {
     // the space a row breaks at is a joiner here, and takes no width
@@ -483,9 +518,8 @@ double measurePiece(Piece p) {
       '${p.text}|${p.family}|${p.fonts.fallback.join(',')}|${p.weight.value}|${p.fontSize}|${p.letter}|'
       '${_featureKey(p.fonts, p.role)}';
   return _markWidths.putIfAbsent(key, () {
-    final b = ui.ParagraphBuilder(ui.ParagraphStyle(textDirection: TextDirection.rtl))
-      ..pushStyle(p.style().getTextStyle())
-      ..addText(p.text);
+    final b = ui.ParagraphBuilder(ui.ParagraphStyle(textDirection: TextDirection.rtl));
+    _addPiece(b, p, 0, 0, null, null, null, const Color(0xFF111111));
     final para = b.build()..layout(const ui.ParagraphConstraints(width: double.infinity));
     final w = para.maxIntrinsicWidth;
     para.dispose();
@@ -516,9 +550,20 @@ ui.Paragraph apartParagraph(
   final paragraph = b.build()..layout(const ui.ParagraphConstraints(width: double.infinity));
   // RTL text needs a finite alignment edge when painted. Infinity is only for measuring. In a paragraph as wide as
   // its text the engine draws a line that begins with a spaced letter too far right, by half the spacing.
-  final slack = p.mark && p.letter == 0 ? 0 : 2;
-  paragraph.layout(ui.ParagraphConstraints(width: paragraph.maxIntrinsicWidth + slack));
+  final width = paragraph.maxIntrinsicWidth + (p.mark && p.letter == 0 ? 0 : 2);
+  keepOneLine(paragraph..layout(ui.ParagraphConstraints(width: width)), width);
   return paragraph;
+}
+
+/// Lays [paragraph], laid out at [width], out wider while the engine breaks its line, and returns its width. Letters
+/// or spaces set closer can take a negative width, and what comes before them is then wider than the whole line.
+double keepOneLine(ui.Paragraph paragraph, double width) {
+  // bounded, since no width takes away a line feed in the text
+  for (var i = 0; i < 8 && paragraph.numberOfLines > 1; i++) {
+    width = 2 * width.abs() + 100;
+    paragraph.layout(ui.ParagraphConstraints(width: width));
+  }
+  return width;
 }
 
 final _spaceEm = <String, double>{};
@@ -696,7 +741,17 @@ class Engine {
       );
       start += r.text.length;
     }
+    _closeGap(out);
     return out;
+  }
+
+  /// Drops the [Piece.gap] a run style gives the last text of a row: nothing follows it.
+  static void _closeGap(List<Piece> row) {
+    for (var i = row.length - 1; i >= 0; i--) {
+      final p = row[i];
+      if ((p.gap ?? 0) != 0) row[i] = p.part(0, p.text.length, closed: true);
+      if (p.text.codeUnits.any((c) => c != 0x2060)) return;
+    }
   }
 
   /// The page's run styles among the flags of [r], the innermost winning; null: none.
@@ -747,6 +802,7 @@ class Engine {
       for (var i = 0; i < p.text.length; i++) {
         if (p.mark || !breaks.contains(p.start + i)) continue;
         rows.last.add(p.part(from, i + 1, endsRow: true));
+        _closeGap(rows.last);
         rows.add([]);
         from = i + 1;
       }

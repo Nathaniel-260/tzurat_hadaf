@@ -107,11 +107,12 @@ class DafRunStyle {
   /// `sx`: the horizontal scale of the run's letters and spaces.
   final double? scaleX;
 
-  /// Letter spacing, in em of the run's font size. Unlike [DafElement.track] it does not depend on justification.
+  /// Letter spacing, in em of the run's font size, at every character but letters with marks. Unlike
+  /// [DafElement.track] it does not depend on justification.
   final double? track;
 
-  /// The room between the run and what follows it, in em of the run's font size. Without it, 0.08 after a
-  /// reference mark (`mk`) and none after text.
+  /// The room between the run and what follows it on its row, in em of the run's font size. Without it, 0.08
+  /// after a reference mark (`mk`) and none after text.
   final double? gap;
 
   /// This style with the values [inner] sets replacing its own.
@@ -298,7 +299,20 @@ class DafElement {
     this.pitch,
     this.diagram,
     required this.runs,
-  }) : classSet = classes.toSet();
+  }) : classSet = classes.toSet() {
+    _checkSpacing(scaleX, spaces, textAlign, 'element');
+  }
+
+  /// Refuses, also in a [copyWith], what no page may have: a scale or a width out of its range, and [spaces] in a
+  /// justified line or heading.
+  static void _checkSpacing(double scaleX, List<double> spaces, String? textAlign, String where) {
+    if (!(scaleX >= 0.25 && scaleX <= 4)) throw DafFormatException('$where: "sx" must be 0.25 to 4');
+    if (spaces.isEmpty) return;
+    if (spaces.any((x) => !(x >= 0 && x <= 100))) throw DafFormatException('$where: "spaces" must be 0 to 100');
+    if (textAlign == 'justify') {
+      throw DafFormatException('$where: a justified line or heading cannot have "spaces"');
+    }
+  }
 
   final List<String> classes;
 
@@ -337,7 +351,7 @@ class DafElement {
   /// Optional `natural`: the letters keep their natural width (no squeeze, stretch, tracking or smaller font).
   final bool natural;
 
-  /// Optional `sx`: the horizontal scale of a [natural] line or heading (1: none, the default).
+  /// Optional `sx`: the horizontal scale of a [natural] line or heading, from 0.25 to 4 (1: none, the default).
   final double scaleX;
 
   /// Optional `gaps`: the only spaces that widen in a [natural] justified line or heading, as offsets into
@@ -502,7 +516,9 @@ class DafPage {
     List<DafTextSource> sourceDetails = const [],
   }) : sourceDetails = sourceDetails.isNotEmpty || sources.isEmpty
            ? sourceDetails
-           : List.unmodifiable([for (final ref in sources) DafTextSource(ref: ref)]);
+           : List.unmodifiable([for (final ref in sources) DafTextSource(ref: ref)]) {
+    runStyles.forEach(_checkRunStyle);
+  }
 
   /// The role names a page's `fonts` may name: `square`, `rashi` and `title` (see `DafFontRole`).
   static const fontRoles = {'square', 'rashi', 'title'};
@@ -742,23 +758,38 @@ class DafPage {
     if (styles == null) return const {};
     if (styles is! Map<String, dynamic>) throw DafFormatException('page: "runStyles" must be an object');
     return Map.unmodifiable({
-      for (final MapEntry(:key, :value) in styles.entries) key: _runStyle(key, value, 'runStyles["$key"]'),
+      for (final MapEntry(:key, :value) in styles.entries) key: _runStyle(value, 'runStyles["$key"]'),
     });
   }
 
-  static DafRunStyle _runStyle(String name, Object? s, String where) {
-    if (name.isEmpty || _runFlags.contains(name)) throw DafFormatException('$where: a run flag cannot name a style');
+  static DafRunStyle _runStyle(Object? s, String where) {
     if (s is! Map<String, dynamic>) throw DafFormatException('$where must be an object');
-    final font = _optStr(s, 'font', where);
-    if (font != null && font.isEmpty) throw DafFormatException('$where: "font" must not be empty');
     return DafRunStyle(
-      font: font,
-      size: _optRange(s, 'size', 0.05, 20, where),
-      rise: _optRange(s, 'rise', -20, 20, where),
-      scaleX: _optRange(s, 'sx', 0.25, 4, where),
-      track: _optRange(s, 'track', -0.5, 5, where),
-      gap: _optRange(s, 'gap', -1, 5, where),
+      font: _optStr(s, 'font', where),
+      size: _optNum(s, 'size', where),
+      rise: _optNum(s, 'rise', where),
+      scaleX: _optNum(s, 'sx', where),
+      track: _optNum(s, 'track', where),
+      gap: _optNum(s, 'gap', where),
     );
+  }
+
+  /// Refuses, also in a [copyWith], a run style with the name of a flag or a value out of its range.
+  static void _checkRunStyle(String name, DafRunStyle s) {
+    final where = 'runStyles["$name"]';
+    if (name.isEmpty || _runFlags.contains(name)) throw DafFormatException('$where: a run flag cannot name a style');
+    if (s.font == '') throw DafFormatException('$where: "font" must not be empty');
+    for (final (key, value, min, max) in [
+      ('size', s.size, 0.05, 20),
+      ('rise', s.rise, -20, 20),
+      ('sx', s.scaleX, 0.25, 4),
+      ('track', s.track, -0.5, 5),
+      ('gap', s.gap, -1, 5),
+    ]) {
+      if (value != null && !(value >= min && value <= max)) {
+        throw DafFormatException('$where: "$key" must be $min to $max');
+      }
+    }
   }
 
   /// The element keys a style may not carry: they belong to one element.
@@ -806,8 +837,8 @@ class DafPage {
   static List<double> _spaceWidths(Map<String, dynamic> e, List<DafRun> runs, String where) {
     final widths = e['spaces'];
     if (widths == null) return const [];
-    if (widths is! List || widths.any((x) => x is! num || !(x >= 0 && x <= 100))) {
-      throw DafFormatException('$where: "spaces" must be an array of numbers from 0 to 100');
+    if (widths is! List || widths.any((x) => x is! num)) {
+      throw DafFormatException('$where: "spaces" must be an array of numbers');
     }
     if (widths.isEmpty) return const [];
     final count = runs.fold(0, (n, r) => n + (r.flags.contains('mk') ? 0 : ' '.allMatches(r.text).length));
@@ -877,14 +908,12 @@ class DafPage {
         !(natural && textAlign == 'justify' && c.any((x) => const ['line', 'head', 'header'].contains(x)))) {
       throw DafFormatException('$where: "gaps" requires a natural justified line or heading');
     }
-    final scaleX = _optRange(e, 'sx', 0.25, 4, where) ?? 1;
+    final scaleX = _optNum(e, 'sx', where) ?? 1;
     final spaces = _spaceWidths(e, parsedRuns, where);
+    DafElement._checkSpacing(scaleX, spaces, textAlign, where);
     if ((scaleX != 1 || spaces.isNotEmpty) &&
         !(natural && c.any((x) => const ['line', 'head', 'header'].contains(x)))) {
       throw DafFormatException('$where: "sx" and "spaces" require a natural line or heading');
-    }
-    if (spaces.isNotEmpty && textAlign == 'justify') {
-      throw DafFormatException('$where: a justified line or heading cannot have "spaces"');
     }
     final rows = _spaces(e, 'rows', parsedRuns, where);
     if (rows.isNotEmpty &&
@@ -983,12 +1012,6 @@ class DafPage {
     if (v == null) return null;
     if (v is! num) throw DafFormatException('$where: "$k" must be a number');
     return v.toDouble();
-  }
-
-  static double? _optRange(Map<String, dynamic> j, String k, double min, double max, String where) {
-    final v = _optNum(j, k, where);
-    if (v != null && !(v >= min && v <= max)) throw DafFormatException('$where: "$k" must be $min to $max');
-    return v;
   }
 
   static int? _optInt(Map<String, dynamic> j, String k, String where) {

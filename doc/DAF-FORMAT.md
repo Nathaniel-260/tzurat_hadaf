@@ -171,9 +171,9 @@ value the run's other flags give:
 | `font` | string | the font, named as in `fonts`. The run is drawn in it at regular weight; a bold cut is a font of its own. When the display program does not have it, the run keeps the font and weight of its other flags |
 | `size` | number | the font size, in units of the element's `fs`, from 0.05 to 20. It replaces the size the other flags give (`b`, `lead`, `small`, `mk`, `cap`, `rashi`) |
 | `rise` | number | the height of the run's baseline above the line's, in units of the element's `fs`, from -20 to 20; negative is below. On a mark (`mk`) it replaces the usual height |
-| `sx` | number | the horizontal scale of the run, its spaces included, from 0.25 to 4 |
-| `track` | number | letter spacing, in em of the run's font size, from -0.5 to 5. It is added at every letter and space of the run, before `sx`, on the side of the preceding text: on a run of one letter it is the room before it. It does not depend on justification |
-| `gap` | number | the room between the run and what follows it, in em of the run's font size, from -1 to 5. Without it, 0.08 after a mark (`mk`) and none after other text |
+| `sx` | number | the horizontal scale of the run, its spaces included unless the element lists their widths (`spaces`), from 0.25 to 4 |
+| `track` | number | letter spacing, in em of the run's font size, from -0.5 to 5. It is added at every character of the run, spaces and punctuation too, before `sx`, on the side of the preceding text: on a run of one letter it is the room before it. A letter with vowel points or cantillation marks takes none, as in justification (`track` of the page), nor does a character without width, such as a word joiner (U+2060). It does not depend on justification |
+| `gap` | number | the room between the run and what follows it, in em of the run's font size, from -1 to 5. Without it, 0.08 after a mark (`mk`) and none after other text. It is not added at the end of a line or of a heading's row, where nothing follows; a run that a heading breaks has it only after its last character. A negative one draws the run over what follows it |
 
 When a run carries several styles, each key comes from the innermost style that sets it. A name cannot be empty or
 one of the flags this document defines (see [Runs](#runs)). A malformed entry or a value outside its range makes the
@@ -240,11 +240,12 @@ An element is one positioned line, heading or header of the page. Elements are i
 - **`sx`** (needs renderer 0.13.0): the whole line or heading, letters, spaces and marks, is scaled horizontally by this
   factor from its aligned edge; heights stay. It requires `natural`. The place it is aligned in or fills is not
   scaled.
-- **`spaces`** (needs renderer 0.13.0): the width of every space (U+0020) of the element's text outside `mk` runs, in
-  text order, in units of `fs` and before the element's `sx`; each is from 0 to 100, and there are exactly as many as
-  spaces. It replaces the width of the space in its font. The space a heading breaks at (`rows`) has its place in the
-  list, but no width. It requires a line or a heading with `natural`, and not `"ta":"justify"`. A display program
-  that replaces the text by one with another number of spaces ignores the list.
+- **`spaces`** (needs renderer 0.13.0): the width of every space (U+0020) of the element's text outside `mk` runs,
+  in text order, in units of `fs` and before the element's `sx`; each is from 0 to 100, and there are exactly as
+  many as spaces. It replaces the width of the space in its font, and the `sx` and `track` of a run style do not
+  change it. The space a heading breaks at (`rows`) has its place in the list, but no width. It requires a line or
+  a heading with `natural`, and not `"ta":"justify"`. A display program that replaces the text by one with another
+  number of spaces ignores the list.
 - **`rows`** (needs renderer 0.11.0): UTF-16 offsets of spaces in the text of a heading (`head`), under the same rule
   for the offsets. The heading breaks into rows at each of them, so neither its first nor its last character can
   be one. It stays one text for selection, copying and search.

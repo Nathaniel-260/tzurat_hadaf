@@ -179,8 +179,8 @@ prepared.dispose();
   replace the fields given and keep all others (including ones added in later versions); a host that changes
   the text builds the new page with them, e.g. `page.copyWith(elements: [for (final e in page.elements)
   e.copyWith(runs: [for (final r in e.runs) r.copyWith(text: transform(r.text))])])`. They cannot clear a field
-  to null.
-  Throw `DafVersionException` for a version other than 1 or 2 (2: a page with diagrams) and
+  to null. Since 0.13.0 they refuse, like the parsers, values of `runStyles`, `scaleX` and `spaces` that no page
+  may have. The parsers throw `DafVersionException` for a version other than 1 or 2 (2: a page with diagrams) and
   `DafFormatException` for malformed data.
 - `DafElement` keeps every key of the format (`classes` in order, `right`, `left`, `top`, `width`,
   `height`, `fontSize`, `borderWidth`, `textAlign`, `justifyContent`, `dataW`, `dataF`, `ink`,
@@ -190,7 +190,8 @@ prepared.dispose();
   lengths must replace them too. Since 0.13.0: `scaleX` (`sx`, the horizontal scale of a natural line) and `spaces` (the
   width of each of its spaces, ignored when a host's text has another number of them).
 - `DafPage.runStyles`: named looks of runs (`DafRunStyle`: `font`, `size`, `rise`, `scaleX`, `track`, `gap`). A run
-  takes one by its name in `DafRun.flags`. `DafStyle.missingFaces` reports the fonts they name too.
+  takes one by its name in `DafRun.flags`. `DafStyle.missingFaces` reports the fonts they name too, and
+  `DafStyle.faceFor(page, name)` gives the host's face for such a name.
 - `DafPage.faces`: the page's own font names (`DafPageFace`: `font`, `size`, `features`; see Fonts). The page's
   table of `styles` is resolved when it is read: each element has its final values, and `toJson()` writes them on
   the elements, so a page with `styles` comes back equivalent but not byte for byte the same.
@@ -421,13 +422,13 @@ draw it into `dst` (a translation and a uniform scale of `dst.width / layoutWidt
    numbered by `row`, each with its part of the runs). A line is one paragraph drawn at `origin` relative to
    `(anchorRight, 0)` and scaled horizontally by `scaleX` around `anchorRight` (`toPage` maps a point of the
    paragraph). Its `runs` (one per `DafElement.runs` entry) give the text drawn, the font role, the resolved
-   `fontFamily` (and `fontFamilyFallback`), `fontWeight`/`bold`, the `fontSize` drawn (after the run's own
-   size, `rashiEm` and the font's size adjustment; `emSize` before the adjustment), the `letterSpacing` after
-   tracked letters and the `wordSpacing` after spaces (px before `scaleX`; when the line's `gaps` is not empty, only
-   after the spaces at those offsets), the `fontFeatures` to shape it with
-   (from the page's `faces`), `isMark` and the run's
-   `baseline` (a mark's is raised, and so is a run's whose style has a `rise`). A run whose style has an `sx` gives it as
-   its own `scaleX`: its glyphs are scaled by it and by the line's. Its `spacing` values already include it.
+   `fontFamily` (and `fontFamilyFallback`), `fontWeight`/`bold`, the `fontSize` drawn (after the run's own size,
+   `rashiEm` and the font's size adjustment; `emSize` before the adjustment), the `letterSpacing` after tracked
+   letters (never after a letter with marks: `spacing` below tells it per letter) and the `wordSpacing` after
+   spaces (px before `scaleX`; when the line's `gaps` is not empty, only after the spaces at those offsets), the
+   `fontFeatures` to shape it with (from the page's `faces`), `isMark` and the run's `baseline` (a mark's is
+   raised, and so is a run's whose style has a `rise`). A run whose style has an `sx` gives it as its own
+   `scaleX`: its glyphs are scaled by it and by the line's. Its `spacing` values already include it.
 
 Each run has `clusters` (one box per grapheme cluster, a letter with its marks) and `words` (one per word), as
 laid out by the paragraph that paints them: `rect` in page coordinates after `scaleX` (horizontally the

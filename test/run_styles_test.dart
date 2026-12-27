@@ -372,6 +372,229 @@ void main() {
       _expectX(close, 5, 7, 770, 810);
     }, skip: skip);
 
+    testWidgets('track passes over letters with marks and characters without width', (tester) async {
+      await tester.runAsync(loadFonts);
+      for (final role in DafFontRole.values) {
+        DafPreparedPage prepare(Map<String, Object?> style) => _prepare(
+          _page(
+            [
+              _line([
+                [
+                  'בָּרָא אֱלֹהִים, \u2060שלום\uFB2A',
+                  [role.name, 's'],
+                ],
+                [
+                  'בָּב',
+                  ['mk', role.name, 's'],
+                ],
+              ]),
+            ],
+            {
+              'runStyles': {'s': style},
+            },
+          ),
+          const DafStyle(),
+        );
+        for (final (own, scale) in [
+          (const <String, Object?>{}, 1.0),
+          (const <String, Object?>{'sx': 0.5, 'rise': 0.2}, 0.5),
+        ]) {
+          final p = prepare({...own, 'track': 0.3});
+          final before = prepare(own).exportLayout().lines.single.runs, after = p.exportLayout().lines.single.runs;
+          for (final (i, spaced) in ['א ים, שלום', 'ב'].indexed) {
+            expect(after[i].clusters.where((c) => c.spacing != 0).map((c) => c.text).join(), spaced);
+            for (final (k, c) in after[i].clusters.indexed) {
+              final reason = '${role.name}, $own, run $i, character $k';
+              if (c.spacing != 0) expect(c.spacing, closeTo(0.3 * after[i].emSize * scale, 1e-6), reason: reason);
+              expect(c.rect.width - before[i].clusters[k].rect.width, closeTo(c.spacing, 0.02), reason: reason);
+            }
+          }
+          _expectConsistent(p);
+        }
+      }
+    }, skip: skip);
+
+    testWidgets('a negative track keeps the line whole', (tester) async {
+      await tester.runAsync(loadFonts);
+      const runs = [
+        ['אמר ', _plain],
+        [
+          'תנו רבנן \u2060\u2060\u2060 וי',
+          ['s'],
+        ],
+        [' מאי', _plain],
+      ];
+      for (final style in [_style, const DafStyle()]) {
+        for (final track in [-0.05, -0.2, -0.5]) {
+          for (final own in const [
+            <String, Object?>{},
+            <String, Object?>{'rise': 0.1},
+          ]) {
+            for (final more in const [
+              <String, dynamic>{},
+              <String, dynamic>{'natural': false, 'dw': 60.0, 'ta': 'justify'},
+              <String, dynamic>{
+                'c': ['head'],
+                'ta': 'center',
+                'rows': [7],
+              },
+            ]) {
+              final page = _page(
+                [_line(runs, more)],
+                {
+                  'runStyles': {
+                    's': {'track': track, ...own},
+                  },
+                },
+              );
+              for (final line in _prepare(page, style).exportLayout().lines) {
+                for (final run in line.runs) {
+                  for (final c in run.clusters) {
+                    final reason = '$track $own $more, character ${c.start}';
+                    expect(c.rect.top, lessThan(run.baseline), reason: reason);
+                    expect(c.rect.bottom, greaterThan(run.baseline - 1), reason: reason);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      // the letters stand where their widths put them, also around the hidden word
+      final p = _styled(const {'track': -0.05}, runs);
+      _expectX(p, 0, 1, 880, 900);
+      _expectX(p, 4, 5, 801, 820);
+      _expectX(p, 12, 16, 668, 668);
+      _expectConsistent(p);
+    }, skip: skip);
+
+    testWidgets('a mark raised or lowered far is painted in part and found', (tester) async {
+      for (final rise in [5.0, -5.0]) {
+        final p = _styled(
+          {'rise': rise},
+          const [
+            ['אב', _plain],
+            [
+              'ג',
+              ['mk', 's'],
+            ],
+          ],
+          const {'t': 40.0},
+        );
+        final box = _span(p, 2, 3);
+        expect(p.hitTest(box.center)?.isMark, isTrue);
+        Future<int> inked(Rect? visible) async {
+          final bytes = await pixels(tester, 1000, 1000, (c) => p.paintPage(c, Offset.zero & p.size, visible: visible));
+          var n = 0;
+          for (var y = box.top.floor(); y < box.bottom; y++) {
+            for (var x = box.left.floor(); x < box.right; x++) {
+              if (bytes[(y * 1000 + x) * 4] < 120) n++;
+            }
+          }
+          return n;
+        }
+
+        final whole = await inked(null);
+        expect(whole, greaterThan(20));
+        expect(await inked(box.inflate(2)), whole);
+      }
+    }, skip: skip);
+
+    testWidgets('a character drawn over the next one is found at its middle', (tester) async {
+      for (final style in [
+        {'gap': -0.5},
+        {'gap': -0.9, 'rise': 0.6},
+        {'gap': -1, 'rise': 1},
+      ]) {
+        final p = _styled(style, const [
+          ['אב', _plain],
+          [
+            'גג',
+            ['s'],
+          ],
+          ['דה', _plain],
+        ]);
+        for (var i = 0; i < 6; i++) {
+          expect(p.hitTest(_span(p, i, i + 1).center)!.offset, i, reason: '$style, character $i');
+        }
+      }
+    }, skip: skip);
+
+    testWidgets('a gap stays between two runs, not at a row end', (tester) async {
+      // the run is broken after its first word; its gap follows the second one
+      final rows = _styled(
+        const {'gap': 2},
+        const [
+          [
+            'אב גד',
+            ['s'],
+          ],
+          ['הו', _plain],
+        ],
+        const {
+          'c': ['head'],
+          'ta': 'center',
+          'rows': [2],
+        },
+      );
+      _expectX(rows, 0, 2, 580, 620);
+      _expectX(rows, 3, 5, 620, 660);
+      _expectX(rows, 5, 7, 540, 580);
+      const last = [
+        ['אב ', _plain],
+        [
+          'גד',
+          ['s'],
+        ],
+      ];
+      _expectX(_styled(const {'gap': 2}, last, const {'ta': 'center'}), 0, 5, 550, 650);
+      _expectX(_styled(const {'gap': 2}, last, const {'ta': 'justify', 'dw': 60.0}), 0, 5, 300, 900);
+      // nor before text the host hid
+      _expectX(
+        _styled(
+          const {'gap': 2},
+          const [
+            ...last,
+            ['\u2060\u2060', _plain],
+          ],
+          const {'ta': 'center'},
+        ),
+        0,
+        5,
+        550,
+        650,
+      );
+    }, skip: skip);
+
+    testWidgets('an underline is under the baseline of its run', (tester) async {
+      List<Rect> bars(DafPreparedPage p, int start, int end) => p.decorationRects(
+        DafDecoration(
+          range: DafTextRange(0, start, end),
+          color: const Color(0xFFFF0000),
+          style: DafDecorationStyle.underline,
+        ),
+      );
+      for (final rise in [1.0, -1.0]) {
+        final p = _styled({'rise': rise}, runs);
+        final bar = bars(p, 2, 5).single;
+        expect(bar.top, closeTo(116 - 20 * rise + 2.8, 0.01));
+        expect([bar.left, bar.right], [closeTo(800, 0.02), closeTo(860, 0.02)]);
+        expect(bars(p, 0, 7).map((b) => b.top.round()), unorderedEquals([119, 119, (119 - 20 * rise).round()]));
+      }
+      // a raised mark stays over the bar of its line, as without a style
+      const marked = [
+        ['אב', _plain],
+        [
+          'ג',
+          ['mk', 's'],
+        ],
+        ['דה', _plain],
+      ];
+      expect(bars(_styled(const {'rise': 0.4}, marked), 0, 5), hasLength(2));
+      expect(bars(_styled(const {'rise': 0.4, 'gap': 0}, marked), 0, 5).single.top, closeTo(118.8, 0.01));
+      expect(bars(_styled(const {'rise': -1}, marked), 2, 3).single.top, greaterThan(136));
+    }, skip: skip);
+
     testWidgets('rise, gap and size of a mark replace the usual ones', (tester) async {
       const marked = [
         ['אב', _plain],

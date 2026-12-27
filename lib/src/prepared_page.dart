@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:characters/characters.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart' show Matrix4;
 
@@ -108,8 +107,12 @@ class _Drawn {
   final double inkPad;
 
   /// Page coords, generous: everything this element may paint (raised marks, cap and lead runs, descenders,
-  /// text wider than the box).
-  late final Rect ink = textRect.isEmpty ? bounds.inflate(inkPad) : bounds.inflate(inkPad).expandToInclude(textRect);
+  /// text wider than the box, runs and marks a style raises).
+  late final Rect ink = [
+    if (!textRect.isEmpty) textRect,
+    for (final r in rows)
+      for (final (_, box) in r.markRects) box,
+  ].fold(bounds.inflate(inkPad), (a, b) => a.expandToInclude(b));
 
   /// The union of the rows' text boxes, a fast reject for [onText].
   late final Rect textRect =
@@ -272,15 +275,12 @@ class DafPreparedPage {
     final d = _Drawn(it, rows, bounds, 1.5 * it.baseSize);
     // measured here, not on the first hit test or partial paint
     d.ink;
-    for (final r in rows) {
-      r.markRects;
-    }
     _drawn.add(d);
   }
 
   _Row _buildRow(Item it, ItemRow row) {
     final color = style.ink;
-    final w = row.contentW + 2;
+    var w = row.contentW + 2;
     // the engine's measuring paragraph is this one, shaped already: only its width changes
     final measured = row.wordSpacing == 0 && it.track == 0 ? row.takeMeasured(color) : null;
     final para = measured != null
@@ -294,6 +294,7 @@ class DafPreparedPage {
             spaces: row.spaces,
             color: color,
           );
+    w = keepOneLine(para, w);
     final dx = it.rightOffset(row.contentW) - w;
     final dy = row.baseline - para.alphabeticBaseline;
 
@@ -483,8 +484,8 @@ class DafPreparedPage {
 
   /// The rectangles (page coordinates) [decoration] paints: for [DafDecorationStyle.fill] the character
   /// boxes ([boxesForRange]); for [DafDecorationStyle.underline] a thin bar under each stretch of the range
-  /// on its line; for [DafDecorationStyle.outline] the box of each stretch, to stroke. Empty if the
-  /// element is not drawn. Computed once per decoration.
+  /// on its line, or under the baseline of a run a style raises or lowers; for [DafDecorationStyle.outline] the
+  /// box of each stretch, to stroke. Empty if the element is not drawn. Computed once per decoration.
   List<Rect> decorationRects(DafDecoration decoration) {
     if (_disposed) return const [];
     final cached = _decorationRects[decoration];
@@ -492,21 +493,24 @@ class DafPreparedPage {
     final r = decoration.range;
     final out = <Rect>[];
     for (final row in _find(r.element)?.rows ?? const <_Row>[]) {
-      final boxes = _rowBoxes(row, r.start, r.end);
-      if (boxes.isEmpty || decoration.style == DafDecorationStyle.fill) {
-        out.addAll(boxes);
-        continue;
-      }
-      final spans = _mergeBoxes(boxes);
-      if (decoration.style == DafDecorationStyle.outline) {
-        out.addAll(spans);
+      if (decoration.style != DafDecorationStyle.underline) {
+        final boxes = _rowBoxes(row, r.start, r.end);
+        out.addAll(decoration.style == DafDecorationStyle.fill ? boxes : _mergeBoxes(boxes));
         continue;
       }
       final em = row.item.baseSize;
       final t = math.max(0.5, _underlineEm * em);
-      final y = row.row.baseline + _underlineOffsetEm * em;
-      for (final b in spans) {
-        out.add(Rect.fromLTRB(b.left, math.min(y, b.bottom - t), b.right, math.min(y, b.bottom - t) + t));
+      // a run a style raises or lowers has a bar of its own; a raised mark stays over its line's
+      final byRise = <double, List<Rect>>{};
+      for (final s in row.segs) {
+        final rise = s.piece.rise ?? 0.0;
+        (byRise[s.mark && rise > 0 ? 0.0 : rise] ??= []).addAll(_segBoxes(row, s, r.start, r.end));
+      }
+      for (final MapEntry(key: rise, value: boxes) in byRise.entries) {
+        final y = row.row.baseline - rise + _underlineOffsetEm * em;
+        for (final b in _mergeBoxes(boxes)) {
+          out.add(Rect.fromLTRB(b.left, math.min(y, b.bottom - t), b.right, math.min(y, b.bottom - t) + t));
+        }
       }
     }
     if (_decorationRects.length >= 1024) _decorationRects.clear();
@@ -714,13 +718,30 @@ class DafPreparedPage {
     final at = row.toPara(p);
     final po = closest(row.para, at);
     final over = bestOn > 0;
+    int inOwn(_Own own) => closest(own.para, own.fromRow(at));
+    (_Seg, int)? found;
     for (final s in row.segs) {
       if (po >= s.paraStart && po < s.paraStart + s.paraLen) {
         final own = s.own;
-        final offset = own == null ? po - s.paraStart : closest(own.para, own.fromRow(at));
-        return hit(s, s.mark ? 0 : offset, over);
+        found = (s, s.mark ? 0 : (own == null ? po - s.paraStart : inOwn(own)));
+        break;
       }
     }
+    // a run with a negative gap is drawn over what follows it: of the characters at the point, the one whose
+    // middle is nearest
+    double middle(_Seg s, int offset) => _segBoxes(
+      row,
+      s,
+      s.elStart + offset,
+      s.elStart + offset + 1,
+    ).where((b) => b.contains(p)).fold(double.infinity, (n, b) => math.min(n, (b.center - p).distance));
+    for (final s in row.segs) {
+      if (s.own case final own? when !s.mark && s.piece.gapLeft < 0) {
+        final offset = inOwn(own);
+        if (found == null || middle(s, offset) < middle(found.$1, found.$2)) found = (s, offset);
+      }
+    }
+    if (found case (final s, final offset)) return hit(s, offset, over);
     final last = row.segs.last;
     return hit(last, last.elLen > 0 ? last.elLen - 1 : 0, false);
   }
@@ -735,26 +756,19 @@ class DafPreparedPage {
     return [for (final row in d.rows) ..._rowBoxes(row, start, end)];
   }
 
-  static List<Rect> _rowBoxes(_Row row, int start, int end) {
-    if (end <= start) return const [];
-    final out = <Rect>[];
-    for (final s in row.segs) {
-      final a = start < s.elStart ? s.elStart : start;
-      final b = end > s.elStart + s.elLen ? s.elStart + s.elLen : end;
-      if (a >= b) continue;
-      if (s.own case final own?) {
-        // a mark is selected whole
-        out.addAll((s.mark ? [own.box] : own.boxes(a - s.elStart, b - s.elStart)).map(row.fromPara));
-        continue;
-      }
-      if (s.mark) continue;
-      final pa = s.paraStart + (a - s.elStart);
-      final pb = s.paraStart + (b - s.elStart);
-      for (final tb in row.para.getBoxesForRange(pa, pb)) {
-        out.add(row.fromPara(tb.toRect()));
-      }
-    }
-    return out;
+  static List<Rect> _rowBoxes(_Row row, int start, int end) => [
+    for (final s in row.segs) ..._segBoxes(row, s, start, end),
+  ];
+
+  /// The boxes (page coordinates) of the characters of [s] in [start, end), offsets in the element's text.
+  static Iterable<Rect> _segBoxes(_Row row, _Seg s, int start, int end) {
+    final a = math.max(start, s.elStart) - s.elStart;
+    final b = math.min(end, s.elStart + s.elLen) - s.elStart;
+    if (a >= b) return const [];
+    // a mark is selected whole
+    if (s.own case final own?) return (s.mark ? [own.box] : own.boxes(a, b)).map(row.fromPara);
+    if (s.mark) return const [];
+    return row.para.getBoxesForRange(s.paraStart + a, s.paraStart + b).map((tb) => row.fromPara(tb.toRect()));
   }
 
   // ---- layout export ----
@@ -855,22 +869,23 @@ class DafPreparedPage {
       }
 
       final letter = tracked == null || s.mark ? 0.0 : it.track * p.emSize;
-      final ownLetter = p.letter * p.scaleX;
-      final segs = tracked?[i];
       var spaced = gaps == null && !s.mark;
       final clusters = <DafExportBox>[];
-      var at = 0, gi = 0;
-      for (final g in text.characters) {
-        var e = ownLetter;
-        if (segs != null && gi < segs.length && segs[gi].$2) {
-          e += letter;
-        } else if (g == ' ' && !s.mark && p.isGap(at, gaps)) {
-          e += spaces == null ? wordSpacing : (spaces[p.start + at] ?? 0) * p.scaleX;
-          spaced = true;
-        }
-        clusters.add(DafExportBox(g, s.elStart + at, s.elStart + at + g.length, box(at, at + g.length), e));
-        at += g.length;
-        gi++;
+      var at = 0;
+      for (final (g, extra) in spacedText(
+        p,
+        s.mark ? 0 : wordSpacing / p.scaleX,
+        track: it.track / p.scaleX,
+        segs: s.mark ? null : tracked?[i],
+        gaps: gaps,
+        spaces: spaces,
+      )) {
+        final end = at + g.length;
+        if (g == ' ' && !s.mark && p.isGap(at, gaps)) spaced = true;
+        clusters.add(
+          DafExportBox(text.substring(at, end), s.elStart + at, s.elStart + end, box(at, end), extra * p.scaleX),
+        );
+        at = end;
       }
       final words = <DafExportBox>[];
       for (final (a, b) in wordRanges(text)) {
@@ -895,7 +910,7 @@ class DafPreparedPage {
           fontSize: p.fontSize,
           emSize: p.emSize,
           scaleX: p.scaleX,
-          letterSpacing: letter + ownLetter,
+          letterSpacing: letter + p.letter * p.scaleX,
           wordSpacing: spaced ? wordSpacing : 0,
           isMark: s.mark,
           color: style.ink,

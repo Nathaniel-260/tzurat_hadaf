@@ -309,6 +309,32 @@ void main() {
     expect(copy.sources, ['באר הגולה שס״ה י']);
   });
 
+  test('copyWith refuses the values of run styles, sx and spaces that JSON refuses', () {
+    final page = DafPage.fromJson(everyKeyPage());
+    final spaced = page.elements.firstWhere((e) => e.spaces.isNotEmpty);
+    final refused = throwsA(isA<DafFormatException>());
+    for (final bad in [0.0, -1.0, 4.1, double.nan, double.infinity]) {
+      expect(() => spaced.copyWith(scaleX: bad), refused, reason: 'sx $bad');
+    }
+    for (final bad in [-0.1, 100.5, double.nan]) {
+      expect(() => spaced.copyWith(spaces: [0.4, bad, 0.25]), refused, reason: 'space $bad');
+    }
+    expect(() => spaced.copyWith(textAlign: 'justify'), refused);
+    expect(spaced.copyWith(textAlign: 'justify', spaces: const []).textAlign, 'justify');
+    for (final MapEntry(key: name, value: style) in const {
+      'mk': DafRunStyle(),
+      '': DafRunStyle(),
+      'font': DafRunStyle(font: ''),
+      'size': DafRunStyle(size: 0),
+      'rise': DafRunStyle(rise: double.nan),
+      'sx': DafRunStyle(scaleX: -1),
+      'track': DafRunStyle(track: -0.6),
+      'gap': DafRunStyle(gap: 6),
+    }.entries) {
+      expect(() => page.copyWith(runStyles: {name: style}), refused, reason: name);
+    }
+  });
+
   test('sources are the refs of sourceDetails; a page built with sources alone keeps them', () {
     final page = DafPage(
       tract: 't',

@@ -189,8 +189,8 @@ class DafExportRun {
   /// ordinary runs. Glyph advances are multiplied by both.
   final double scaleX;
 
-  /// The px added after each tracked letter (before the line's scaleX), or after every letter and space of a run
-  /// whose style has a `track`; see [DafExportBox.spacing].
+  /// The px added after each tracked letter (before the line's scaleX), or after the characters of a run whose
+  /// style has a `track`. A letter with marks takes none: [DafExportBox.spacing] tells it per character.
   final double letterSpacing;
 
   /// The px added after each space (before the line's scaleX), or only after those in the line's
