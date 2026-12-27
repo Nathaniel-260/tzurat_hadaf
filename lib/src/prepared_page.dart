@@ -484,8 +484,9 @@ class DafPreparedPage {
 
   /// The rectangles (page coordinates) [decoration] paints: for [DafDecorationStyle.fill] the character
   /// boxes ([boxesForRange]); for [DafDecorationStyle.underline] a thin bar under each stretch of the range
-  /// on its line, or under the baseline of a run a style raises or lowers; for [DafDecorationStyle.outline] the
-  /// box of each stretch, to stroke. Empty if the element is not drawn. Computed once per decoration.
+  /// on its line, and on a page with run styles one bar for all of the range on the line, under the lowest baseline
+  /// in it; for [DafDecorationStyle.outline] the box of each stretch, to stroke. Empty if the element is not
+  /// drawn. Computed once per decoration.
   List<Rect> decorationRects(DafDecoration decoration) {
     if (_disposed) return const [];
     final cached = _decorationRects[decoration];
@@ -493,24 +494,26 @@ class DafPreparedPage {
     final r = decoration.range;
     final out = <Rect>[];
     for (final row in _find(r.element)?.rows ?? const <_Row>[]) {
-      if (decoration.style != DafDecorationStyle.underline) {
-        final boxes = _rowBoxes(row, r.start, r.end);
-        out.addAll(decoration.style == DafDecorationStyle.fill ? boxes : _mergeBoxes(boxes));
+      final boxes = _rowBoxes(row, r.start, r.end);
+      if (boxes.isEmpty || decoration.style == DafDecorationStyle.fill) {
+        out.addAll(boxes);
         continue;
       }
+      if (decoration.style == DafDecorationStyle.outline) {
+        out.addAll(_mergeBoxes(boxes));
+        continue;
+      }
+      // run styles raise and lower runs, often slightly, and set the room between them: there the bar is one, and
+      // passes under the lowest run
+      final spans = page.runStyles.isEmpty ? _mergeBoxes(boxes) : [boxes.reduce((a, b) => a.expandToInclude(b))];
+      final lowest = row.segs
+          .where((s) => s.elStart < r.end && s.elStart + s.elLen > r.start)
+          .fold(0.0, (n, s) => math.min(n, s.piece.rise ?? 0));
       final em = row.item.baseSize;
       final t = math.max(0.5, _underlineEm * em);
-      // a run a style raises or lowers has a bar of its own; a raised mark stays over its line's
-      final byRise = <double, List<Rect>>{};
-      for (final s in row.segs) {
-        final rise = s.piece.rise ?? 0.0;
-        (byRise[s.mark && rise > 0 ? 0.0 : rise] ??= []).addAll(_segBoxes(row, s, r.start, r.end));
-      }
-      for (final MapEntry(key: rise, value: boxes) in byRise.entries) {
-        final y = row.row.baseline - rise + _underlineOffsetEm * em;
-        for (final b in _mergeBoxes(boxes)) {
-          out.add(Rect.fromLTRB(b.left, math.min(y, b.bottom - t), b.right, math.min(y, b.bottom - t) + t));
-        }
+      final y = row.row.baseline - lowest + _underlineOffsetEm * em;
+      for (final b in spans) {
+        out.add(Rect.fromLTRB(b.left, math.min(y, b.bottom - t), b.right, math.min(y, b.bottom - t) + t));
       }
     }
     if (_decorationRects.length >= 1024) _decorationRects.clear();

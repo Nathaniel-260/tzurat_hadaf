@@ -566,22 +566,38 @@ void main() {
       );
     }, skip: skip);
 
-    testWidgets('an underline is under the baseline of its run', (tester) async {
-      List<Rect> bars(DafPreparedPage p, int start, int end) => p.decorationRects(
-        DafDecoration(
-          range: DafTextRange(0, start, end),
-          color: const Color(0xFFFF0000),
-          style: DafDecorationStyle.underline,
-        ),
-      );
-      for (final rise in [1.0, -1.0]) {
-        final p = _styled({'rise': rise}, runs);
-        final bar = bars(p, 2, 5).single;
-        expect(bar.top, closeTo(116 - 20 * rise + 2.8, 0.01));
-        expect([bar.left, bar.right], [closeTo(800, 0.02), closeTo(860, 0.02)]);
-        expect(bars(p, 0, 7).map((b) => b.top.round()), unorderedEquals([119, 119, (119 - 20 * rise).round()]));
+    testWidgets('an underline is one straight bar, under the lowest run of the range', (tester) async {
+      Rect bar(DafPreparedPage p, int start, int end) => p
+          .decorationRects(
+            DafDecoration(
+              range: DafTextRange(0, start, end),
+              color: const Color(0xFFFF0000),
+              style: DafDecorationStyle.underline,
+            ),
+          )
+          .single;
+      // without a lowered run, the bar of a line without styles, also over the room a gap leaves
+      final plain = bar(_styled(const {}, runs), 0, 7);
+      expect(plain.top, closeTo(118.8, 0.01));
+      for (final style in const [
+        {'rise': 0.02},
+        {'rise': 1.0},
+        {'rise': 0.02, 'gap': 1},
+      ]) {
+        expect(bar(_styled(style, runs), 0, 7).top, closeTo(plain.top, 0.01), reason: '$style');
       }
-      // a raised mark stays over the bar of its line, as without a style
+      final spaced = bar(_styled(const {'rise': 0.02, 'gap': 1}, runs), 0, 7);
+      expect(spaced.width, closeTo(plain.width + 20, 0.02));
+      // a lowered run, slightly or much, lowers all of the bar and is not crossed
+      for (final rise in [-0.02, -1.0]) {
+        final p = _styled({'rise': rise}, runs);
+        final all = bar(p, 0, 7);
+        expect(all.top, closeTo(plain.top - 20 * rise, 0.01), reason: '$rise');
+        expect([all.left, all.right], [closeTo(plain.left, 0.02), closeTo(plain.right, 0.02)]);
+        expect(bar(p, 2, 5).top, closeTo(all.top, 0.01));
+        expect(bar(p, 0, 2).top, closeTo(plain.top, 0.01), reason: 'the lowered run is not in the range');
+      }
+      // nor does a raised mark break it
       const marked = [
         ['אב', _plain],
         [
@@ -590,9 +606,9 @@ void main() {
         ],
         ['דה', _plain],
       ];
-      expect(bars(_styled(const {'rise': 0.4}, marked), 0, 5), hasLength(2));
-      expect(bars(_styled(const {'rise': 0.4, 'gap': 0}, marked), 0, 5).single.top, closeTo(118.8, 0.01));
-      expect(bars(_styled(const {'rise': -1}, marked), 2, 3).single.top, greaterThan(136));
+      expect(bar(_styled(const {'rise': 0.4}, marked), 0, 5).top, closeTo(plain.top, 0.01));
+      // the baseline of the mark is 136
+      expect(bar(_styled(const {'rise': -1}, marked), 0, 5).top, greaterThan(136));
     }, skip: skip);
 
     testWidgets('rise, gap and size of a mark replace the usual ones', (tester) async {

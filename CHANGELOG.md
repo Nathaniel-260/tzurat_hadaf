@@ -13,7 +13,8 @@ renderer 0.13.0: older readers ignore the new keys, so a host must check the ver
 - `sx` (element): the horizontal scale of a `natural` line or heading. `DafElement.scaleX`.
 - `DafExportRun.scaleX`: a run's own horizontal scale, on top of its line's. A host that draws the export must apply
   it; it is 1 on every page without run styles. A run's `rise` can now be other than 0 without `isMark`.
-- An underline (`DafDecorationStyle.underline`) follows the baseline of a run a style raises or lowers.
+- On a page with run styles, an underline (`DafDecorationStyle.underline`) is one straight bar for all of the range on
+  its line, under the lowest baseline in it.
 - `DafPage` and `DafElement`, and so their `copyWith`, throw a `DafFormatException` for a run style, `scaleX` or
   `spaces` that the JSON reader refuses for its values, and for `spaces` in a justified element.
 
