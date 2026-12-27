@@ -121,7 +121,18 @@ void main() {
     for (final stem in fixtureStems()) stem: () => fixture(stem),
   };
   for (final MapEntry(key: name, value: page) in pages.entries) {
-    testWidgets('$name: painted as in 0.12.1, also with run styles no run uses', (tester) async {
+    testWidgets('$name: painted as in 0.12.1', (tester) async {
+      await tester.runAsync(loadFonts);
+      final p = DafPreparedPage.prepare(page());
+      addTearDown(p.dispose);
+      final w = p.size.width.ceil(), h = p.size.height.ceil();
+      final before = await pixels(tester, w, h, (c) => _paint(c, p));
+      expect(before.any((v) => v < 100), isTrue);
+      final after = await pixels(tester, w, h, (c) => p.paintPage(c, Offset.zero & p.size));
+      expect(diffCount(before, after), 0);
+    }, skip: !fontsAvailable);
+
+    testWidgets('$name: run styles no run uses only take away the rounding of the baselines', (tester) async {
       await tester.runAsync(loadFonts);
       final p = DafPreparedPage.prepare(page());
       final styled = DafPreparedPage.prepare(
@@ -129,12 +140,15 @@ void main() {
       );
       addTearDown(p.dispose);
       addTearDown(styled.dispose);
-      final w = p.size.width.ceil(), h = p.size.height.ceil();
-      final before = await pixels(tester, w, h, (c) => _paint(c, p));
-      expect(before.any((v) => v < 100), isTrue);
-      for (final now in [p, styled]) {
-        final after = await pixels(tester, w, h, (c) => now.paintPage(c, Offset.zero & now.size));
-        expect(diffCount(before, after), 0);
+      expect(styled.drawnElements, p.drawnElements);
+      for (final i in p.drawnElements) {
+        final length = p.page.elements[i].text.length;
+        final before = p.boxesForRange(i, 0, length), after = styled.boxesForRange(i, 0, length);
+        expect(after, hasLength(before.length));
+        for (final (k, b) in before.indexed) {
+          expect((after[k].left, after[k].right), (b.left, b.right), reason: 'element $i');
+          expect(after[k].top, closeTo(b.top, 1.01), reason: 'element $i');
+        }
       }
     }, skip: !fontsAvailable);
   }

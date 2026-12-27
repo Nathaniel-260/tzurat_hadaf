@@ -100,7 +100,8 @@ class DafExportLine {
   /// x of the line box's right edge, the origin of [scaleX].
   final double anchorRight;
 
-  /// The paragraph's origin relative to (anchorRight, 0), before [scaleX].
+  /// The paragraph's origin relative to (anchorRight, 0), before [scaleX], for its boxes. The engine paints the glyphs
+  /// of a paragraph on a baseline rounded to a whole px: place them on [DafExportRun.baseline].
   final Offset origin;
 
   /// The px added after each space (before [scaleX]), or only after the spaces in [gaps]; 0 for most lines. Each

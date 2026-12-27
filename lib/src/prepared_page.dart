@@ -19,11 +19,16 @@ import 'text_words.dart';
 /// drawn scaled from this width to whatever size the widget gets.
 const double kDafLayoutWidth = 1000;
 
+/// The baselines of a one-line paragraph, from its top: the one the boxes of its text stand on, and the one its glyphs
+/// are painted on.
+typedef _Baselines = ({double boxes, double glyphs});
+
 /// The paragraph of a run drawn apart from its line's ([Piece.apart]): a raised mark, or text with a rise or a
 /// horizontal scale of its own.
 class _Own {
-  _Own(this.para, this.dx, this.dy, this.scaleX);
+  _Own(this.para, this.base, this.dx, this.dy, this.scaleX);
   final ui.Paragraph para;
+  final _Baselines base;
   final double dx, dy; // relative to the paragraph origin
   final double scaleX; // around dx
 
@@ -61,11 +66,12 @@ class _Seg {
 
 /// One row of an element's text: a single-line paragraph with its raised marks and other runs drawn apart.
 class _Row {
-  _Row(this.item, this.row, this.para, this.offset, this.segs);
+  _Row(this.item, this.row, this.para, this.base, this.offset, this.segs);
   final Item item;
   final ItemRow row;
   final ui.Paragraph para;
-  final Offset offset; // paragraph origin relative to (anchorRight, 0), before scaleX
+  final _Baselines base;
+  final Offset offset; // paragraph origin relative to (anchorRight, 0), before scaleX, for its boxes
   final List<_Seg> segs;
 
   Iterable<_Own> get owns => segs.map((s) => s.own).nonNulls;
@@ -278,6 +284,16 @@ class DafPreparedPage {
     _drawn.add(d);
   }
 
+  /// The engine rounds a paragraph to whole px in two ways, each up to half a px off its exact `alphabeticBaseline`: it
+  /// paints the glyphs on the nearest whole px, and it stands the boxes in a line of a whole height. Drawn larger than
+  /// it was laid out, the difference shows between the runs of a line. A page without run styles keeps both, and is
+  /// drawn as it always was.
+  _Baselines _baselines(ui.Paragraph para) {
+    final exact = para.alphabeticBaseline;
+    if (page.runStyles.isEmpty) return (boxes: exact, glyphs: exact);
+    return (boxes: para.getLineMetricsAt(0)?.baseline ?? exact, glyphs: (exact + 0.5).floorToDouble());
+  }
+
   _Row _buildRow(Item it, ItemRow row) {
     final color = style.ink;
     var w = row.contentW + 2;
@@ -296,7 +312,8 @@ class DafPreparedPage {
           );
     w = keepOneLine(para, w);
     final dx = it.rightOffset(row.contentW) - w;
-    final dy = row.baseline - para.alphabeticBaseline;
+    final base = _baselines(para);
+    final dy = row.baseline - base.boxes;
 
     final segs = <_Seg>[];
     final boxes = row.pieces.any((p) => p.apart) ? para.getBoxesForPlaceholders() : const <ui.TextBox>[];
@@ -318,9 +335,10 @@ class DafPreparedPage {
           color: color,
         );
         // glyph sits at the right of its box (margin-left is on its left); its baseline is raised by [Piece.raise]
-        final boxBaseline = p.hang ? para.alphabeticBaseline : b.top + p.fontSize * 0.8;
+        final boxBaseline = p.hang || page.runStyles.isNotEmpty ? base.boxes : b.top + p.fontSize * 0.8;
         final x = b.right - hung - op.width * p.scaleX;
-        own = _Own(op, x, boxBaseline - p.raise - op.alphabeticBaseline, p.scaleX);
+        final ownBase = _baselines(op);
+        own = _Own(op, ownBase, x, boxBaseline - p.raise - ownBase.boxes, p.scaleX);
         if (p.hang) hung += op.maxIntrinsicWidth * p.scaleX + p.gapLeft;
       }
       final pl = p.apart ? 1 : p.text.length;
@@ -328,7 +346,7 @@ class DafPreparedPage {
       pa += pl;
     }
     _paragraphs += 1 + owns;
-    return _Row(it, row, para, Offset(dx, dy), segs);
+    return _Row(it, row, para, base, Offset(dx, dy), segs);
   }
 
   void _drawElement(Canvas canvas, _Drawn d) {
@@ -336,10 +354,12 @@ class DafPreparedPage {
     canvas.save();
     canvas.translate(it.anchorRight, 0);
     if (it.scaleX != 1) canvas.scale(it.scaleX, 1);
+    // from where the boxes of a paragraph are to where its glyphs go, which are painted on another baseline
+    Offset glyphs(Offset boxes, _Baselines base) => boxes.translate(0, base.boxes - base.glyphs);
     for (final r in d.rows) {
-      canvas.drawParagraph(r.para, r.offset);
+      canvas.drawParagraph(r.para, glyphs(r.offset, r.base));
       for (final o in r.owns) {
-        final at = r.offset + Offset(o.dx, o.dy);
+        final at = glyphs(r.offset + Offset(o.dx, o.dy), o.base);
         if (o.scaleX == 1) {
           canvas.drawParagraph(o.para, at);
           continue;
@@ -898,7 +918,7 @@ class DafPreparedPage {
         }
         words.add(DafExportBox(text.substring(a, b), s.elStart + a, s.elStart + b, box(a, b), e));
       }
-      final rise = own != null ? d.row.baseline - (d.offset.dy + own.dy + own.para.alphabeticBaseline) : 0.0;
+      final rise = own != null ? d.row.baseline - (d.offset.dy + own.dy + own.base.boxes) : 0.0;
       runs.add(
         DafExportRun(
           run: s.run,
