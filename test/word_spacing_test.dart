@@ -1,0 +1,64 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/painting.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tzurat_hadaf/src/engine.dart';
+import 'package:tzurat_hadaf/tzurat_hadaf.dart';
+
+import 'helpers.dart';
+
+/// The line's width and the edges of each of its characters.
+List<double> _edges(ItemRow row, double width, {Set<int>? gaps}) {
+  final p = buildLineParagraph(row.pieces, row.wordSpacing, width: width, gaps: gaps);
+  final length = row.pieces.fold<int>(0, (n, x) => n + (x.apart ? 1 : x.text.length));
+  final edges = [
+    p.maxIntrinsicWidth,
+    for (var i = 0; i < length; i++)
+      for (final ui.TextBox b in p.getBoxesForRange(i, i + 1)) ...[b.left, b.right],
+  ];
+  p.dispose();
+  return edges;
+}
+
+void main() {
+  testWidgets('justified lines match explicit gaps at every space', (tester) async {
+    await tester.runAsync(loadFonts);
+    var lines = 0;
+    for (final stem in fixtureStems()) {
+      final engine = Engine.forStyle(fixture(stem), 1000, const DafStyle());
+      for (final item in engine.layout().items) {
+        for (final row in item.rows) {
+          if (row.wordSpacing == 0 || item.track != 0 || row.gaps != null || row.spaces != null) continue;
+          final everySpace = {
+            for (final p in row.pieces)
+              for (var i = 0; i < p.text.length; i++)
+                if (p.text[i] == ' ') p.start + i,
+          };
+          final actual = _edges(row, item.boxW + 200);
+          final expected = _edges(row, item.boxW + 200, gaps: everySpace);
+          expect(actual.length, expected.length, reason: '$stem ${item.index}');
+          for (var i = 0; i < actual.length; i++) {
+            expect(actual[i], closeTo(expected[i], 0.01), reason: '$stem ${item.index}: edge $i');
+          }
+          lines++;
+        }
+      }
+    }
+    expect(lines, greaterThan(1000));
+  }, skip: !fontsAvailable);
+
+  testWidgets('ordinary justification keeps every ASCII space, including in mixed text', (tester) async {
+    await tester.runAsync(loadFonts);
+    for (final text in ['  אב  גד  ', 'אב 9 גד', 'אב 🙂 גד', 'אב קָטָן  גד', 'אב גד דה']) {
+      final piece = Piece(text, DafFontRole.square, FontWeight.normal, 28, const DafFonts());
+      final gaps = {
+        for (var i = 0; i < text.length; i++)
+          if (text.codeUnitAt(i) == 0x20) i,
+      };
+      for (final room in [-3.0, 10.0]) {
+        final row = ItemRow([piece], 400, 0, wordSpacing: room);
+        expect(_edges(row, 400), _edges(row, 400, gaps: gaps), reason: '$text, spacing $room');
+      }
+    }
+  });
+}

@@ -2,6 +2,7 @@
 
 - `exportLayout(clusters: false)` leaves out the cluster boxes of the runs that have words, for a host that only
   needs word boxes. It is several times faster. The default is unchanged.
+- Plain justified lines build their spacing spans directly, preserving the placement of every space.
 
 ## 0.13.0
 
