@@ -405,6 +405,8 @@ only when it sets one: a nested `Theme` that changes only `colorScheme.primary` 
 again elsewhere, for example into a vector PDF with its own OpenType shaper and embedded fonts. It is
 computed on the first call (never while painting) and kept until `releaseLayoutExport()` or `dispose()`;
 while kept it counts in `estimatedBytes` (`kDafBytesPerExportBox` per box, about 1.5 MB for a typical page).
+A host that needs only word boxes passes `clusters: false`, which is much faster and smaller: the runs that
+have words then come without `clusters`.
 
 All coordinates are page coordinates (logical px at `layoutWidth`, x from the left, y from the top):
 `DafLayoutExport.size` is the page size, and `paintTransform(dst)` is the transform `paintPage` applies to
