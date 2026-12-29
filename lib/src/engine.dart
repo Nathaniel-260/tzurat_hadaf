@@ -166,15 +166,13 @@ class Piece {
 
   static final _single = RegExp(r'^[^\p{M}\p{Cc}\p{Cf}]$', unicode: true);
 
-  /// [spaceExtra] is the px after each character. Flutter's wordSpacing drops spaces next to a font change, so
-  /// justification goes on runs that hold only spaces, as letterSpacing. Tracking uses the same letterSpacing on
-  /// single letters.
-  TextStyle style({double spaceExtra = 0, Color color = const Color(0xFF111111)}) => TextStyle(
+  /// Justification and tracking add letterSpacing on top of this, on runs of spaces or single letters
+  /// ([_addSpans]): Flutter's wordSpacing drops spaces next to a font change.
+  TextStyle style({Color color = const Color(0xFF111111)}) => TextStyle(
     fontFamily: family,
     fontFamilyFallback: fonts.fallback,
     fontSize: fontSize,
     fontWeight: weight,
-    letterSpacing: spaceExtra == 0 ? null : spaceExtra,
     fontFeatures: fonts.features(role).isEmpty ? null : fonts.features(role),
     color: color,
   );
@@ -467,11 +465,7 @@ void _addPiece(
   } else if (gaps != null) {
     _addSpans(b, p, [for (var k = 0; k < p.text.length; k++) (p.text[k], p.isGap(k, gaps) ? wordSpacing : 0)], color);
   } else {
-    for (final (t, sp) in p.spaceRuns()) {
-      b.pushStyle(p.style(spaceExtra: sp ? wordSpacing : 0, color: color).getTextStyle());
-      b.addText(t);
-      b.pop();
-    }
+    _addSpans(b, p, [for (final (t, sp) in p.spaceRuns()) (t, sp ? wordSpacing : 0)], color);
   }
 }
 
@@ -485,18 +479,27 @@ void _addTracked(
   Color color,
 ) => _addSpans(b, p, [for (final (t, tracked) in segs) (t, tracked ? letter : (t == ' ' ? wordSpacing : 0.0))], color);
 
-/// Adds the [spans] of [p], each with the px after its characters.
+/// Adds the [spans] of [p], each with the px after its characters. A span adds only its letterSpacing to the
+/// piece's style: a whole style per span costs far more.
 void _addSpans(ui.ParagraphBuilder b, Piece p, List<(String, double)> spans, Color color) {
   final text = StringBuffer();
   var extra = 0.0;
+  ui.TextStyle? room;
+  var roomExtra = 0.0;
   void flush() {
     if (text.isEmpty) return;
-    b.pushStyle(p.style(spaceExtra: extra, color: color).getTextStyle());
-    b.addText(text.toString());
-    b.pop();
+    if (extra == 0) {
+      b.addText(text.toString());
+    } else {
+      if (room == null || roomExtra != extra) room = ui.TextStyle(letterSpacing: roomExtra = extra);
+      b.pushStyle(room!);
+      b.addText(text.toString());
+      b.pop();
+    }
     text.clear();
   }
 
+  b.pushStyle(p.style(color: color).getTextStyle());
   for (final (t, e) in spans) {
     if (e != extra) {
       flush();
@@ -505,6 +508,7 @@ void _addSpans(ui.ParagraphBuilder b, Piece p, List<(String, double)> spans, Col
     text.write(t);
   }
   flush();
+  b.pop();
 }
 
 final _markWidths = <String, double>{};
