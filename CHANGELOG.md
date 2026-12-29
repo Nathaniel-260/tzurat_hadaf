@@ -20,6 +20,8 @@ renderer 0.13.0: older readers ignore the new keys, so a host must check the ver
   came apart when the page was drawn larger than it was laid out. Other pages keep the rounding and draw as before.
 - `DafPage` and `DafElement`, and so their `copyWith`, throw a `DafFormatException` for a run style, `scaleX` or
   `spaces` that the JSON reader refuses for its values, and for `spaces` in a justified element.
+- Justified and letterspaced lines are built faster: the full text style is set once for a stretch of text, and only the
+  letter spacing changes inside it. The drawing is the same.
 
 ## 0.12.1
 
