@@ -1,5 +1,7 @@
-## Unreleased
+## 0.13.1
 
+- `DafContinuousView`: when the page size changes, for example while a side pane opens, the reading position is kept in
+  the first frame too. Each step of the change drew one frame at another place in the book.
 - `exportLayout(clusters: false)` leaves out the cluster boxes of the runs that have words, for a host that only
   needs word boxes. It is several times faster. The default is unchanged.
 - Plain justified lines build their spacing spans directly, preserving the placement of every space.
