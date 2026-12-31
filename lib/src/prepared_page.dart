@@ -806,8 +806,8 @@ class DafPreparedPage {
   /// (counted in [estimatedBytes]) until [releaseLayoutExport] or [dispose]; throws a [StateError] once
   /// disposed.
   ///
-  /// With [clusters] false, a run that has words comes without [DafExportRun.clusters]: most of the export's
-  /// time and size, for a host that only needs word boxes. Asking for the other kind computes it again.
+  /// With [clusters] false, the export omits [DafExportRun.clusters] from runs that have word boxes.
+  /// Runs without words retain their cluster boxes. Only the last requested variant is kept.
   DafLayoutExport exportLayout({bool clusters = true}) {
     if (_disposed) throw StateError('exportLayout() on a disposed DafPreparedPage');
     final kept = _export;
@@ -900,9 +900,11 @@ class DafPreparedPage {
       var spaced = gaps == null && !s.mark;
       final clusters = <DafExportBox>[];
       var at = 0;
-      final ranges = wordRanges(text).toList();
+      final ranges = wordRanges(text);
       // without words, the cluster boxes are the run's only boxes
       final boxed = withClusters || ranges.isEmpty;
+      final spacing = List<double>.filled(ranges.length, 0);
+      var word = 0;
       for (final (g, extra) in spacedText(
         p,
         s.mark ? 0 : wordSpacing / p.scaleX,
@@ -913,17 +915,21 @@ class DafPreparedPage {
       )) {
         final end = at + g.length;
         if (g == ' ' && !s.mark && p.isGap(at, gaps)) spaced = true;
-        final rect = boxed ? box(at, end) : Rect.zero; // dropped below, its spacing counts in its word
-        clusters.add(DafExportBox(text.substring(at, end), s.elStart + at, s.elStart + end, rect, extra * p.scaleX));
+        final advance = extra * p.scaleX;
+        while (word < ranges.length && ranges[word].$2 <= at) {
+          word++;
+        }
+        if (word < ranges.length && ranges[word].$1 <= at && end <= ranges[word].$2) {
+          spacing[word] += advance;
+        }
+        if (boxed) {
+          clusters.add(DafExportBox(text.substring(at, end), s.elStart + at, s.elStart + end, box(at, end), advance));
+        }
         at = end;
       }
       final words = <DafExportBox>[];
-      for (final (a, b) in ranges) {
-        var e = 0.0;
-        for (final c in clusters) {
-          if (c.start >= s.elStart + a && c.end <= s.elStart + b) e += c.spacing;
-        }
-        words.add(DafExportBox(text.substring(a, b), s.elStart + a, s.elStart + b, box(a, b), e));
+      for (final (i, (a, b)) in ranges.indexed) {
+        words.add(DafExportBox(text.substring(a, b), s.elStart + a, s.elStart + b, box(a, b), spacing[i]));
       }
       final rise = own != null ? d.row.baseline - (d.offset.dy + own.dy + own.base.boxes) : 0.0;
       runs.add(
