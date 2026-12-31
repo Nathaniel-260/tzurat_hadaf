@@ -85,6 +85,38 @@ void main() {
     expect(controller.offset, 425);
   });
 
+  testWidgets('a resize draws the reading position in its first frame', (tester) async {
+    size(tester);
+    await tester.pumpWidget(view());
+    await tester.pumpAndSettle();
+    controller.jumpToPage(80);
+    await tester.pumpAndSettle();
+    var notified = 0;
+    controller.addListener(() => notified++);
+    for (final extent in [196.0, 188.0, 230.0]) {
+      notified = 0;
+      await tester.pumpWidget(view(extent: extent));
+      expect(tester.getTopLeft(find.text('page 80')).dy, 0, reason: 'height $extent');
+      expect(controller.offset, 80 * extent);
+      expect(notified, 1);
+    }
+  });
+
+  testWidgets('resize uses the new viewport when clamping the first frame', (tester) async {
+    size(tester);
+    await tester.pumpWidget(view());
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(600, 350);
+    await tester.pump();
+    controller.jumpToPage(99);
+    await tester.pumpAndSettle();
+    expect(controller.offset, 19650);
+    tester.view.physicalSize = const Size(600, 200);
+    await tester.pumpWidget(view(extent: 190));
+    expect(tester.getTopLeft(find.text('page 98')).dy, -47.5);
+    expect(controller.offset, 18667.5);
+  });
+
   testWidgets('individual page heights keep later pages at their own offsets', (tester) async {
     size(tester);
     Widget mixed(List<double> heights) => Directionality(
