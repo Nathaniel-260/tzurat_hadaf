@@ -797,6 +797,7 @@ class DafPreparedPage {
   // ---- layout export ----
 
   DafLayoutExport? _export;
+  bool _exportHasClusters = true;
   int _exportBoxes = 0;
 
   /// Everything [paintContent] draws, for redrawing the page elsewhere (see [DafLayoutExport]): the
@@ -804,11 +805,15 @@ class DafPreparedPage {
   /// paragraphs lay them out, the header frames and the diagrams. Computed on the first call and kept
   /// (counted in [estimatedBytes]) until [releaseLayoutExport] or [dispose]; throws a [StateError] once
   /// disposed.
-  DafLayoutExport exportLayout() {
+  ///
+  /// With [clusters] false, the export omits [DafExportRun.clusters] from runs that have word boxes.
+  /// Runs without words retain their cluster boxes. Only the last requested variant is kept.
+  DafLayoutExport exportLayout({bool clusters = true}) {
     if (_disposed) throw StateError('exportLayout() on a disposed DafPreparedPage');
     final kept = _export;
-    if (kept != null) return kept;
-    final export = _buildExport();
+    if (kept != null && _exportHasClusters == clusters) return kept;
+    final export = _buildExport(clusters);
+    _exportHasClusters = clusters;
     _exportBoxes = 0;
     for (final l in export.lines) {
       for (final r in l.runs) {
@@ -825,7 +830,7 @@ class DafPreparedPage {
     _exportBoxes = 0;
   }
 
-  DafLayoutExport _buildExport() {
+  DafLayoutExport _buildExport(bool withClusters) {
     return DafLayoutExport(
       size: size,
       paper: style.paper,
@@ -860,12 +865,12 @@ class DafPreparedPage {
       ]),
       lines: List.unmodifiable([
         for (final d in _drawn)
-          for (var i = 0; i < d.rows.length; i++) _exportLine(d, i),
+          for (var i = 0; i < d.rows.length; i++) _exportLine(d, i, withClusters),
       ]),
     );
   }
 
-  DafExportLine _exportLine(_Drawn element, int rowIndex) {
+  DafExportLine _exportLine(_Drawn element, int rowIndex, bool withClusters) {
     final it = element.item;
     final d = element.rows[rowIndex];
     final gaps = d.row.gaps, spaces = d.row.spaces, wordSpacing = d.row.wordSpacing;
@@ -895,6 +900,11 @@ class DafPreparedPage {
       var spaced = gaps == null && !s.mark;
       final clusters = <DafExportBox>[];
       var at = 0;
+      final ranges = wordRanges(text);
+      // without words, the cluster boxes are the run's only boxes
+      final boxed = withClusters || ranges.isEmpty;
+      final spacing = List<double>.filled(ranges.length, 0);
+      var word = 0;
       for (final (g, extra) in spacedText(
         p,
         s.mark ? 0 : wordSpacing / p.scaleX,
@@ -905,18 +915,21 @@ class DafPreparedPage {
       )) {
         final end = at + g.length;
         if (g == ' ' && !s.mark && p.isGap(at, gaps)) spaced = true;
-        clusters.add(
-          DafExportBox(text.substring(at, end), s.elStart + at, s.elStart + end, box(at, end), extra * p.scaleX),
-        );
+        final advance = extra * p.scaleX;
+        while (word < ranges.length && ranges[word].$2 <= at) {
+          word++;
+        }
+        if (word < ranges.length && ranges[word].$1 <= at && end <= ranges[word].$2) {
+          spacing[word] += advance;
+        }
+        if (boxed) {
+          clusters.add(DafExportBox(text.substring(at, end), s.elStart + at, s.elStart + end, box(at, end), advance));
+        }
         at = end;
       }
       final words = <DafExportBox>[];
-      for (final (a, b) in wordRanges(text)) {
-        var e = 0.0;
-        for (final c in clusters) {
-          if (c.start >= s.elStart + a && c.end <= s.elStart + b) e += c.spacing;
-        }
-        words.add(DafExportBox(text.substring(a, b), s.elStart + a, s.elStart + b, box(a, b), e));
+      for (final (i, (a, b)) in ranges.indexed) {
+        words.add(DafExportBox(text.substring(a, b), s.elStart + a, s.elStart + b, box(a, b), spacing[i]));
       }
       final rise = own != null ? d.row.baseline - (d.offset.dy + own.dy + own.base.boxes) : 0.0;
       runs.add(
@@ -939,7 +952,7 @@ class DafPreparedPage {
           color: style.ink,
           baseline: d.row.baseline - rise,
           rise: rise,
-          clusters: List.unmodifiable(clusters),
+          clusters: boxed ? List.unmodifiable(clusters) : const [],
           words: List.unmodifiable(words),
         ),
       );

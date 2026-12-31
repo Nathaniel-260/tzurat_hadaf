@@ -48,6 +48,34 @@ Future<Uint8List> pixels(WidgetTester tester, void Function(Canvas) paint, int w
 }
 
 void main() {
+  testWidgets('an export without clusters differs only in them', (tester) async {
+    for (final stem in fixtureStems()) {
+      final page = DafPreparedPage.prepare(fixture(stem).copyWith(track: 0.05));
+      addTearDown(page.dispose);
+      final full = page.exportLayout();
+      final fullBytes = page.estimatedBytes;
+      final light = page.exportLayout(clusters: false);
+      expect(identical(light, page.exportLayout(clusters: false)), isTrue);
+      expect(page.estimatedBytes, lessThan(fullBytes));
+      expect(describe(page.exportLayout()), describe(full));
+
+      var dropped = 0;
+      final lines = describe(full).split('\n')..removeWhere((l) => l.startsWith('  '));
+      expect((describe(light).split('\n')..removeWhere((l) => l.startsWith('  '))), lines);
+      for (var i = 0; i < full.lines.length; i++) {
+        for (var k = 0; k < full.lines[i].runs.length; k++) {
+          final a = full.lines[i].runs[k], b = light.lines[i].runs[k];
+          String boxes(List<DafExportBox> l) =>
+              l.map((c) => '${c.text} ${c.start} ${c.end} ${c.rect} ${c.spacing}').join('|');
+          expect(boxes(b.words), boxes(a.words));
+          expect(boxes(b.clusters), a.words.isEmpty ? boxes(a.clusters) : '');
+          if (a.words.isNotEmpty) dropped += a.clusters.length;
+        }
+      }
+      expect(dropped, greaterThan(0));
+    }
+  });
+
   for (final stem in ['ברכות__ב-א', 'הוריות__ד-א', 'זבחים__ב-א']) {
     testWidgets('$stem: the export matches what is painted and is deterministic', (tester) async {
       final data = fixture(stem);

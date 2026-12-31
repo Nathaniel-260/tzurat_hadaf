@@ -1,3 +1,8 @@
+## Unreleased
+
+- `exportLayout(clusters: false)` leaves out the cluster boxes of the runs that have words, for a host that only
+  needs word boxes. It is several times faster. The default is unchanged.
+
 ## 0.13.0
 
 New optional keys of the page format, all described in DAF-FORMAT. Page payload versions and storage formats are
