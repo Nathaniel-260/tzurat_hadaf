@@ -167,7 +167,7 @@ class Piece {
   static final _single = RegExp(r'^[^\p{M}\p{Cc}\p{Cf}]$', unicode: true);
 
   /// Justification and tracking add letterSpacing on top of this, on runs of spaces or single letters
-  /// ([_addSpans]): Flutter's wordSpacing drops spaces next to a font change.
+  /// ([_addSpans]). Flutter wordSpacing may drop spaces next to a font change.
   TextStyle style({Color color = const Color(0xFF111111)}) => TextStyle(
     fontFamily: family,
     fontFamilyFallback: fonts.fallback,
@@ -176,16 +176,6 @@ class Piece {
     fontFeatures: fonts.features(role).isEmpty ? null : fonts.features(role),
     color: color,
   );
-
-  /// The text split into runs of spaces and runs without spaces.
-  Iterable<(String, bool)> spaceRuns() sync* {
-    for (final x in _spaceRe.allMatches(text)) {
-      final t = x.group(0)!;
-      yield (t, t.codeUnitAt(0) == 0x20);
-    }
-  }
-
-  static final _spaceRe = RegExp(r' +|[^ ]+');
 }
 
 /// The pieces' text cut for tracking: per piece, segments `(text, tracked)`. A tracked segment is a Hebrew
@@ -465,8 +455,28 @@ void _addPiece(
   } else if (gaps != null) {
     _addSpans(b, p, [for (var k = 0; k < p.text.length; k++) (p.text[k], p.isGap(k, gaps) ? wordSpacing : 0)], color);
   } else {
-    _addSpans(b, p, [for (final (t, sp) in p.spaceRuns()) (t, sp ? wordSpacing : 0)], color);
+    _addJustified(b, p, wordSpacing, color);
   }
+}
+
+/// Adds the same spans as [_addSpans] for plain justification, without building a list of spans.
+void _addJustified(ui.ParagraphBuilder b, Piece p, double room, Color color) {
+  final text = p.text;
+  final spacing = ui.TextStyle(letterSpacing: room);
+  b.pushStyle(p.style(color: color).getTextStyle());
+  var start = 0;
+  while (start < text.length) {
+    final space = text.codeUnitAt(start) == 0x20;
+    var end = start + 1;
+    while (end < text.length && (text.codeUnitAt(end) == 0x20) == space) {
+      end++;
+    }
+    if (space) b.pushStyle(spacing);
+    b.addText(text.substring(start, end));
+    if (space) b.pop();
+    start = end;
+  }
+  b.pop();
 }
 
 /// Adds [p] with [letter] px after its tracked letters and [wordSpacing] px after each space.
