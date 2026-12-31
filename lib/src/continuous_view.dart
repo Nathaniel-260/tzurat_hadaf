@@ -67,6 +67,7 @@ class _DafContinuousViewState extends State<DafContinuousView> {
   bool _reportScheduled = false;
   int _resizeRevision = 0;
   double? _pendingOffset;
+  bool _correctedPixels = false;
   final _touches = <int, Offset>{};
   double? _pinchDistance, _resizeAnchor;
 
@@ -121,56 +122,62 @@ class _DafContinuousViewState extends State<DafContinuousView> {
       _resizeAnchor = null;
       final anchor = _metrics.anchor((_pendingOffset ?? _scroll.offset) + pivot);
       final offset = nextMetrics.position(anchor) - pivot;
-      _pendingOffset = offset;
-      final revision = ++_resizeRevision;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || revision != _resizeRevision) return;
-        _pendingOffset = null;
-        _jumpToOffset(offset);
-      });
+      _deferJump(offset);
     }
     _metrics = nextMetrics;
     _report();
   }
 
+  void _correctResize(double viewportHeight) {
+    final offset = _pendingOffset;
+    if (offset == null || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (!position.hasPixels) return;
+    final pixels = offset.clamp(0.0, math.max(0.0, _metrics.total - viewportHeight)).toDouble();
+    if (pixels == position.pixels) return;
+    // At layout time the new viewport height is known, before the list lays out its children.
+    position.correctPixels(pixels);
+    _correctedPixels = true;
+  }
+
   void _jumpToOffset(double offset) {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
-    _scroll.jumpTo(offset.clamp(position.minScrollExtent, position.maxScrollExtent));
+    final pixels = offset.clamp(position.minScrollExtent, position.maxScrollExtent);
+    final notify = _correctedPixels && pixels == position.pixels;
+    _correctedPixels = false;
+    _scroll.jumpTo(pixels);
+    // A layout correction does not notify the controller and a jump to the same offset does not either.
+    if (notify) widget.controller._changed();
     _report();
+  }
+
+  void _deferJump(double offset) {
+    _pendingOffset = offset;
+    final revision = ++_resizeRevision;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || revision != _resizeRevision) return;
+      _pendingOffset = null;
+      _jumpToOffset(offset);
+    });
   }
 
   void _jumpToPage(int page) {
     final offset = _metrics.start(page.clamp(0, widget.pageCount - 1));
-    final defer = _pendingOffset != null || !_scroll.hasClients;
-    _pendingOffset = defer ? offset : null;
-    final revision = ++_resizeRevision;
-    if (!defer) {
-      _jumpToOffset(offset);
+    if (_pendingOffset != null || !_scroll.hasClients) {
+      _deferJump(offset);
     } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && revision == _resizeRevision) {
-          _pendingOffset = null;
-          _jumpToOffset(offset);
-        }
-      });
+      _jumpToOffset(offset);
     }
   }
 
   void _scrollBy(double distance) {
     if (!_scroll.hasClients) return;
     final offset = (_pendingOffset ?? _scroll.offset) + distance;
-    final deferred = _pendingOffset != null;
-    _pendingOffset = deferred ? offset : null;
-    final revision = ++_resizeRevision;
-    if (!deferred) {
-      _jumpToOffset(offset);
+    if (_pendingOffset != null) {
+      _deferJump(offset);
     } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || revision != _resizeRevision) return;
-        _pendingOffset = null;
-        _jumpToOffset(offset);
-      });
+      _jumpToOffset(offset);
     }
   }
 
@@ -225,14 +232,19 @@ class _DafContinuousViewState extends State<DafContinuousView> {
       onPointerMove: _touch,
       onPointerUp: (event) => _touch(event, remove: true),
       onPointerCancel: (event) => _touch(event, remove: true),
-      child: ListView.builder(
-        controller: _scroll,
-        physics: _pinchDistance == null ? null : const NeverScrollableScrollPhysics(),
-        padding: EdgeInsets.zero,
-        itemCount: widget.pageCount,
-        itemExtent: widget.pageExtents == null ? widget.pageExtent : null,
-        itemExtentBuilder: widget.pageExtents == null ? null : (index, _) => _metrics.extent(index),
-        itemBuilder: widget.pageBuilder,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          _correctResize(constraints.maxHeight);
+          return ListView.builder(
+            controller: _scroll,
+            physics: _pinchDistance == null ? null : const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            itemCount: widget.pageCount,
+            itemExtent: widget.pageExtents == null ? widget.pageExtent : null,
+            itemExtentBuilder: widget.pageExtents == null ? null : (index, _) => _metrics.extent(index),
+            itemBuilder: widget.pageBuilder,
+          );
+        },
       ),
     ),
   );
