@@ -295,4 +295,294 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  group('a turn in progress', () {
+    late DafBookTurnController controller;
+    late List<ui.Image> images;
+    late List<int> updates;
+    late int shown;
+    late StateSetter rebuild;
+    Completer<void>? holdCapture;
+
+    Future<ui.Image> frame() async {
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder).drawRect(const Rect.fromLTWH(0, 0, 80, 60), Paint());
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(80, 60);
+      picture.dispose();
+      return image;
+    }
+
+    Future<void> pump(WidgetTester tester, {bool enabled = true, Size size = const Size(800, 600)}) async {
+      final spare = (await tester.runAsync(() async => [for (var i = 0; i < 24; i++) await frame()]))!;
+      addTearDown(() {
+        for (final image in spare) {
+          image.dispose();
+        }
+      });
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.rtl,
+          child: Center(
+            child: SizedBox.fromSize(
+              size: size,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  rebuild = setState;
+                  return DafBookTurn(
+                    controller: controller,
+                    enabled: enabled,
+                    duration: const Duration(milliseconds: 800),
+                    paper: const Color(0xffffffff),
+                    shadow: const Color(0xff000000),
+                    edge: const Color(0xff777777),
+                    debugCapture: () async {
+                      await holdCapture?.future;
+                      final image = spare.removeLast();
+                      images.add(image);
+                      return image;
+                    },
+                    child: const SizedBox.expand(),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    setUp(() {
+      controller = DafBookTurnController();
+      images = [];
+      updates = [];
+      shown = 0;
+      holdCapture = null;
+    });
+
+    void Function() to(int target) => () {
+      updates.add(target);
+      shown = target;
+    };
+
+    Finder curl() => find.descendant(of: find.byType(DafBookTurn), matching: find.byType(CustomPaint));
+
+    Future<void> start(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump();
+      expect(controller.isAnimating, isTrue);
+    }
+
+    void expectSettled(WidgetTester tester) {
+      expect(controller.isTurning, isFalse);
+      expect(controller.isAnimating, isFalse);
+      expect(curl(), findsNothing);
+      expect(images.every((image) => image.debugDisposed), isTrue, reason: 'every snapshot is released');
+      expect(tester.takeException(), isNull);
+    }
+
+    testWidgets('an interrupting request lands it and gets a full turn', (tester) async {
+      await pump(tester);
+      final first = controller.turn(forward: true, update: to(1));
+      await start(tester);
+      await tester.pump(const Duration(milliseconds: 200));
+      final second = controller.turn(forward: true, update: to(2), interrupt: true);
+      expect(controller.isAnimating, isFalse, reason: 'landed at once');
+      await start(tester);
+      expect(updates, [1, 2]);
+      await tester.pump(const Duration(milliseconds: 780));
+      expect(controller.isAnimating, isTrue, reason: 'the second turn runs its whole length');
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump();
+      await Future.wait([first, second]);
+      expect(shown, 2);
+      expectSettled(tester);
+    });
+
+    testWidgets('a chain of interruptions changes every spread once, in order', (tester) async {
+      await pump(tester);
+      final all = [controller.turn(forward: true, update: to(1))];
+      for (var target = 2; target <= 6; target++) {
+        await start(tester);
+        await tester.pump(const Duration(milliseconds: 60));
+        all.add(controller.turn(forward: target.isEven, update: to(target), interrupt: true));
+      }
+      await start(tester);
+      await tester.pump(const Duration(milliseconds: 820));
+      await tester.pump();
+      await Future.wait(all);
+      expect(updates, [1, 2, 3, 4, 5, 6]);
+      expectSettled(tester);
+    });
+
+    testWidgets('without interrupt the request waits and has no turn of its own', (tester) async {
+      await pump(tester);
+      final first = controller.turn(forward: true, update: to(1));
+      await start(tester);
+      final second = controller.turn(forward: true, update: to(2));
+      expect(controller.isAnimating, isTrue);
+      await tester.pump(const Duration(milliseconds: 820));
+      await tester.pump();
+      await Future.wait([first, second]);
+      expect(updates, [1, 2]);
+      expect(images, hasLength(2), reason: 'one turn, two snapshots');
+      expectSettled(tester);
+    });
+
+    testWidgets('a request while it is prepared makes one turn to the latest target', (tester) async {
+      await pump(tester);
+      final gate = Completer<void>();
+      final first = controller.turn(
+        forward: true,
+        update: () async {
+          updates.add(1);
+          await gate.future;
+        },
+      );
+      await tester.pump();
+      expect(controller.isTurning, isTrue);
+      expect(controller.isAnimating, isFalse);
+      controller.turn(forward: true, update: to(2), interrupt: true);
+      final last = controller.turn(forward: false, update: to(3), interrupt: true);
+      gate.complete();
+      await start(tester);
+      await tester.pump(const Duration(milliseconds: 820));
+      await tester.pump();
+      await Future.wait([first, last]);
+      expect(updates, [1, 3]);
+      expect(images, hasLength(2), reason: 'one turn, two snapshots');
+      expectSettled(tester);
+    });
+
+    for (final second in [false, true]) {
+      testWidgets('a request during the ${second ? 'second' : 'first'} snapshot joins the turn', (tester) async {
+        await pump(tester);
+        final gate = Completer<void>();
+        if (!second) holdCapture = gate;
+        final first = controller.turn(
+          forward: true,
+          update: () {
+            to(1)();
+            if (second) holdCapture = gate;
+          },
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(controller.isAnimating, isFalse);
+        final last = controller.turn(forward: true, update: to(2), interrupt: true);
+        holdCapture = null;
+        gate.complete();
+        await start(tester);
+        await tester.pump(const Duration(milliseconds: 820));
+        await tester.pump();
+        await Future.wait([first, last]);
+        expect(updates, [1, 2]);
+        expect(images, hasLength(second ? 3 : 2), reason: 'a snapshot of a spread already left is taken again');
+        expectSettled(tester);
+      });
+    }
+
+    testWidgets('a failed target that was replaced does not drop its replacement', (tester) async {
+      await pump(tester);
+      final gate = Completer<void>();
+      final turn = controller.turn(forward: true, update: () => gate.future);
+      await tester.pump();
+      controller.turn(forward: true, update: to(2));
+      gate.completeError(StateError('page 1'));
+      await start(tester);
+      await tester.pump(const Duration(milliseconds: 820));
+      await tester.pump();
+      await turn;
+      expect(updates, [2]);
+      expectSettled(tester);
+    });
+
+    testWidgets('a failure of the last target reaches the caller and ends the turn', (tester) async {
+      await pump(tester);
+      final turn = controller.turn(forward: true, update: () => throw StateError('page 1'));
+      final failed = expectLater(turn, throwsStateError);
+      await tester.pump();
+      await tester.pump();
+      await failed;
+      expectSettled(tester);
+    });
+
+    testWidgets('its own duration survives a rebuild during the update', (tester) async {
+      await pump(tester);
+      final turn = controller.turn(
+        forward: true,
+        duration: const Duration(milliseconds: 300),
+        // The reader rebuilds inside every update.
+        update: () => rebuild(() {}),
+      );
+      await start(tester);
+      await tester.pump(const Duration(milliseconds: 280));
+      expect(controller.isAnimating, isTrue);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump();
+      await turn;
+      expectSettled(tester);
+    });
+
+    testWidgets('finish lands it, and while it is prepared leaves out the animation', (tester) async {
+      await pump(tester);
+      final moving = controller.turn(forward: true, update: to(1));
+      await start(tester);
+      controller.finish();
+      await tester.pump();
+      await moving;
+      expectSettled(tester);
+      final prepared = controller.turn(forward: true, update: to(2));
+      controller.finish();
+      await tester.pump();
+      await tester.pump();
+      await prepared;
+      expect(shown, 2);
+      expectSettled(tester);
+      final next = controller.turn(forward: true, update: to(3));
+      await start(tester);
+      controller.finish();
+      await tester.pump();
+      await next;
+      expectSettled(tester);
+    });
+
+    testWidgets('disabling or resizing the reader ends it', (tester) async {
+      await pump(tester);
+      var turn = controller.turn(forward: true, update: to(1));
+      await start(tester);
+      await pump(tester, enabled: false);
+      await tester.pump();
+      await turn;
+      expectSettled(tester);
+      await pump(tester);
+      turn = controller.turn(forward: true, update: to(2));
+      await start(tester);
+      await pump(tester, size: const Size(600, 600));
+      await tester.pump();
+      await turn;
+      expectSettled(tester);
+    });
+
+    testWidgets('closing the reader releases it in every stage', (tester) async {
+      for (final animating in [false, true]) {
+        await pump(tester);
+        final gate = Completer<void>();
+        final turn = controller.turn(
+          forward: true,
+          update: () async {
+            if (!animating) await gate.future;
+          },
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(controller.isAnimating, animating);
+        await tester.pumpWidget(const SizedBox());
+        gate.complete();
+        await tester.pump();
+        await turn;
+        expectSettled(tester);
+      }
+    });
+  });
 }

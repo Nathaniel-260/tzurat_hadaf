@@ -8,56 +8,84 @@ import 'package:flutter/widgets.dart';
 import 'book_turn_geometry.dart';
 import 'book_turn_painter.dart';
 
+class _TurnRequest {
+  const _TurnRequest(this.forward, this.update, this.duration, {required this.animate});
+
+  final bool forward, animate;
+  final FutureOr<void> Function() update;
+  final Duration? duration;
+}
+
 /// Keeps one animation active and collapses rapid requests to their latest target.
 class DafBookTurnController {
   _DafBookTurnState? _state;
   Future<void>? _active;
-  FutureOr<void> Function()? _latestUpdate;
+  _TurnRequest? _latest;
+
+  /// A turn is being prepared or animated.
   bool get isTurning => _active != null;
 
-  Future<void> turn({required bool forward, required FutureOr<void> Function() update}) {
+  /// The page is visibly moving. False while the turn is still being prepared.
+  bool get isAnimating => _state?._animation.isAnimating ?? false;
+
+  /// Turns to the spread that [update] shows.
+  ///
+  /// A request made while another turn is being prepared replaces its target, and the page turns once, to the latest
+  /// one. A request made while the page is moving is applied after it lands, without an animation of its own; with
+  /// [interrupt] the moving page lands at once and the request gets a full turn.
+  ///
+  /// [duration] overrides [DafBookTurn.duration] for this turn.
+  Future<void> turn({
+    required bool forward,
+    required FutureOr<void> Function() update,
+    Duration? duration,
+    bool interrupt = false,
+  }) {
     final active = _active;
     if (active != null) {
-      _latestUpdate = update;
+      _latest = _TurnRequest(forward, update, duration, animate: interrupt);
+      if (interrupt && isAnimating) finish();
       return active;
     }
     final done = Completer<void>();
     _active = done.future;
-    unawaited(() async {
-      Object? failure;
-      StackTrace? failureStack;
+    unawaited(_run(_TurnRequest(forward, update, duration, animate: true), done));
+    return done.future;
+  }
+
+  /// Lands the page at once. A turn that is still being prepared changes the spread without an animation.
+  void finish() => _state?._finish();
+
+  Future<void> _run(_TurnRequest first, Completer<void> done) async {
+    Object? failure;
+    StackTrace? failureStack;
+    for (_TurnRequest? request = first; request != null; request = _takeLatest()) {
+      // A failed target that was already replaced must not drop the one that replaced it.
+      failure = failureStack = null;
       try {
         final state = _state;
-        if (state == null) {
-          await update();
+        if (state == null || !request.animate) {
+          await request.update();
         } else {
-          await state._turn(forward: forward, update: update);
+          await state._turn(request);
         }
       } catch (error, stack) {
         failure = error;
         failureStack = stack;
       }
-      try {
-        // Finish a burst at its latest target without replaying more animations.
-        while (_latestUpdate != null) {
-          final latest = _latestUpdate!;
-          _latestUpdate = null;
-          await latest();
-        }
-      } catch (error, stack) {
-        failure = error;
-        failureStack = stack;
-      } finally {
-        _active = null;
-        _latestUpdate = null;
-      }
-      if (failure == null) {
-        done.complete();
-      } else {
-        done.completeError(failure, failureStack);
-      }
-    }());
-    return done.future;
+    }
+    _active = null;
+    if (failure == null) {
+      done.complete();
+    } else {
+      done.completeError(failure, failureStack);
+    }
+  }
+
+  _TurnRequest? _takeLatest() {
+    final latest = _latest;
+    _latest = null;
+    return latest;
   }
 }
 
@@ -72,6 +100,7 @@ class DafBookTurn extends StatefulWidget {
     required this.edge,
     this.enabled = true,
     this.duration = const Duration(milliseconds: 500),
+    this.curve = Curves.easeOutCubic,
     this.spreadBounds,
     @visibleForTesting this.debugCapture,
   });
@@ -81,6 +110,7 @@ class DafBookTurn extends StatefulWidget {
   final Color paper, shadow, edge;
   final bool enabled;
   final Duration duration;
+  final Curve curve;
   final Rect? Function()? spreadBounds;
   final Future<ui.Image?> Function()? debugCapture;
 
@@ -90,9 +120,10 @@ class DafBookTurn extends StatefulWidget {
 
 class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStateMixin {
   final _boundary = GlobalKey();
-  late final AnimationController _animation = AnimationController(vsync: this, duration: widget.duration);
+  late final AnimationController _animation = AnimationController(vsync: this);
   ui.Image? _before, _after;
-  bool _forward = true;
+  bool _forward = true, _skipAnimation = false;
+  Size? _viewport;
   Rect? _spreadRect;
 
   @override
@@ -110,7 +141,12 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
       }
       widget.controller._state = this;
     }
-    _animation.duration = widget.duration;
+    if (!widget.enabled) _finish();
+  }
+
+  void _finish() {
+    _skipAnimation = true;
+    _animation.stop(canceled: false);
   }
 
   Future<ui.Image?> _capture() async {
@@ -138,11 +174,15 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
         (previous.width - current.width).abs() < .5;
   }
 
-  Future<void> _turn({required bool forward, required FutureOr<void> Function() update}) async {
+  Future<void> _turn(_TurnRequest request) async {
+    final update = request.update;
+    // Read once: the reader can close while the target loads.
+    final controller = widget.controller;
     if (!mounted || !widget.enabled || MediaQuery.disableAnimationsOf(context)) {
       await update();
       return;
     }
+    _skipAnimation = false;
     final beforeBounds = widget.spreadBounds?.call();
     final before = await _capture();
     if (!mounted) {
@@ -160,25 +200,47 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
     if (before != null) {
       setState(() {
         _before = before;
-        _forward = forward;
+        _forward = request.forward;
+        _viewport = null;
         _spreadRect = beforeBounds;
         _animation.value = 0;
       });
     }
     try {
-      await update();
-      if (!mounted || !widget.enabled || before == null) return;
-      if (!_sameCoordinateSystem(_spreadRect, widget.spreadBounds?.call())) {
-        return;
-      }
-      final after = await _capture();
-      if (!mounted || !widget.enabled || !_sameCoordinateSystem(_spreadRect, widget.spreadBounds?.call())) {
-        after?.dispose();
-        return;
+      var target = request;
+      ui.Image? after;
+      while (true) {
+        Object? failure;
+        StackTrace? failureStack;
+        try {
+          await target.update();
+        } catch (error, stack) {
+          failure = error;
+          failureStack = stack;
+        }
+        // The covered spread moves on to the latest target, so the page turns once and not to a spread already left.
+        var next = controller._takeLatest();
+        if (next == null) {
+          if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
+          if (!_canAnimate(before)) return;
+          after = await _capture();
+          next = controller._takeLatest();
+          if (next == null) break;
+          after?.dispose();
+        }
+        target = next;
       }
       if (after == null) return;
-      setState(() => _after = after);
-      await _animation.forward(from: 0).orCancel;
+      if (!_canAnimate(before)) {
+        after.dispose();
+        return;
+      }
+      setState(() {
+        _after = after;
+        _forward = target.forward;
+      });
+      _animation.value = 0;
+      await _animation.animateTo(1, duration: target.duration ?? widget.duration).orCancel;
     } on TickerCanceled {
       // The reader closed while its spread was turning.
     } finally {
@@ -191,6 +253,20 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
         before?.dispose();
       }
     }
+  }
+
+  bool _canAnimate(ui.Image? before) =>
+      mounted &&
+      widget.enabled &&
+      before != null &&
+      !_skipAnimation &&
+      _sameCoordinateSystem(_spreadRect, widget.spreadBounds?.call());
+
+  /// The snapshots fit only the viewport they were taken in.
+  void _checkViewport(Size size) {
+    if (_viewport == size) return;
+    if (_viewport != null) WidgetsBinding.instance.addPostFrameCallback((_) => _finish());
+    _viewport = size;
   }
 
   @override
@@ -211,48 +287,51 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
         Positioned.fill(
           child: IgnorePointer(
             child: LayoutBuilder(
-              builder: (context, constraints) => AnimatedBuilder(
-                animation: _animation,
-                builder: (context, _) {
-                  final before = _before!;
-                  final rect = _spreadRect ?? Offset.zero & constraints.biggest;
-                  final progress = Curves.easeOutCubic.transform(_animation.value);
-                  final direction = _forward ? DafPageTurnDirection.next : DafPageTurnDirection.previous;
-                  return Stack(
-                    children: [
-                      Positioned.fill(
-                        child: CustomPaint(
-                          painter: DafBookPageTurnBackgroundPainter(
-                            snapshot: before,
-                            targetSnapshot: _after,
-                            spreadRect: rect,
-                            progress: progress,
-                            direction: direction,
-                            shadowColor: widget.shadow,
-                            edgeColor: widget.edge,
+              builder: (context, constraints) {
+                _checkViewport(constraints.biggest);
+                return AnimatedBuilder(
+                  animation: _animation,
+                  builder: (context, _) {
+                    final before = _before!;
+                    final rect = _spreadRect ?? Offset.zero & constraints.biggest;
+                    final progress = widget.curve.transform(_animation.value);
+                    final direction = _forward ? DafPageTurnDirection.next : DafPageTurnDirection.previous;
+                    return Stack(
+                      children: [
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: DafBookPageTurnBackgroundPainter(
+                              snapshot: before,
+                              targetSnapshot: _after,
+                              spreadRect: rect,
+                              progress: progress,
+                              direction: direction,
+                              shadowColor: widget.shadow,
+                              edgeColor: widget.edge,
+                            ),
                           ),
                         ),
-                      ),
-                      Positioned.fromRect(
-                        rect: rect,
-                        child: CustomPaint(
-                          painter: DafBookPageTurnPainter(
-                            snapshot: before,
-                            targetSnapshot: _after,
-                            snapshotViewportRect: rect,
-                            viewportLogicalSize: constraints.biggest,
-                            progress: progress,
-                            direction: direction,
-                            pageBackColor: widget.paper,
-                            shadowColor: widget.shadow,
-                            edgeColor: widget.edge,
+                        Positioned.fromRect(
+                          rect: rect,
+                          child: CustomPaint(
+                            painter: DafBookPageTurnPainter(
+                              snapshot: before,
+                              targetSnapshot: _after,
+                              snapshotViewportRect: rect,
+                              viewportLogicalSize: constraints.biggest,
+                              progress: progress,
+                              direction: direction,
+                              pageBackColor: widget.paper,
+                              shadowColor: widget.shadow,
+                              edgeColor: widget.edge,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  );
-                },
-              ),
+                      ],
+                    );
+                  },
+                );
+              },
             ),
           ),
         ),
