@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tzurat_hadaf/tzurat_hadaf.dart';
 
 import 'package:tzurat_hadaf/src/book_turn_geometry.dart';
+import 'package:tzurat_hadaf/src/book_turn_painter.dart';
 
 void main() {
   test('rapid requests retain only the latest absolute target', () async {
@@ -313,8 +314,13 @@ void main() {
       return image;
     }
 
-    Future<void> pump(WidgetTester tester, {bool enabled = true, Size size = const Size(800, 600)}) async {
-      final spare = (await tester.runAsync(() async => [for (var i = 0; i < 24; i++) await frame()]))!;
+    Future<void> pump(
+      WidgetTester tester, {
+      bool enabled = true,
+      Size size = const Size(800, 600),
+      int snapshots = 24,
+    }) async {
+      final spare = (await tester.runAsync(() async => [for (var i = 0; i < snapshots; i++) await frame()]))!;
       addTearDown(() {
         for (final image in spare) {
           image.dispose();
@@ -561,6 +567,88 @@ void main() {
       await pump(tester, size: const Size(600, 600));
       await tester.pump();
       await turn;
+      expectSettled(tester);
+    });
+
+    for (final interrupt in [false, true]) {
+      testWidgets('requests faster than the preparation do not freeze the old spread '
+          '(${interrupt ? 'interrupting' : 'waiting'})', (tester) async {
+        await pump(tester, snapshots: 100);
+        const loading = 50, every = 33;
+        final all = <Future<void>>[];
+        var requested = 0, covered = 0, longest = 0;
+        ui.Image? cover;
+        for (var ms = 0; ms < 2000; ms++) {
+          if (ms % every == 0) {
+            final target = ++requested;
+            all.add(
+              controller.turn(
+                forward: true,
+                update: () async {
+                  await Future<void>.delayed(const Duration(milliseconds: loading));
+                  to(target)();
+                },
+                interrupt: interrupt,
+              ),
+            );
+          }
+          await tester.pump(const Duration(milliseconds: 1));
+          final previous = cover;
+          cover = null;
+          if (tester.any(curl()) && !controller.isAnimating) {
+            cover = (tester.widget<CustomPaint>(curl().first).painter! as DafBookPageTurnBackgroundPainter).snapshot;
+          }
+          covered = cover != null && identical(cover, previous) ? covered + 1 : 0;
+          if (covered > longest) longest = covered;
+        }
+        expect(longest, lessThan(4 * loading), reason: 'the spreads that were reached are shown');
+        for (var i = 0; i < 60; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await Future.wait(all);
+        expect(shown, requested);
+        expectSettled(tester);
+      });
+    }
+
+    testWidgets('a request after finish gets its turn, and one before it does not', (tester) async {
+      await pump(tester);
+      for (final after in [false, true]) {
+        final gate = Completer<void>();
+        final prepared = controller.turn(forward: true, update: () => gate.future);
+        await tester.pump();
+        if (after) controller.finish();
+        final last = controller.turn(forward: true, update: to(after ? 2 : 1), interrupt: true);
+        if (!after) controller.finish();
+        gate.complete();
+        if (after) {
+          await start(tester);
+          await tester.pump(const Duration(milliseconds: 820));
+        } else {
+          await tester.pump();
+          expect(controller.isAnimating, isFalse);
+        }
+        await tester.pump();
+        await Future.wait([prepared, last]);
+        expect(shown, after ? 2 : 1);
+        expectSettled(tester);
+      }
+    });
+
+    testWidgets('resizing during the first snapshot leaves out the animation', (tester) async {
+      await pump(tester);
+      final gate = holdCapture = Completer<void>();
+      final turn = controller.turn(forward: true, update: to(1));
+      await tester.pump();
+      await pump(tester, size: const Size(600, 600));
+      holdCapture = null;
+      gate.complete();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+        expect(controller.isAnimating, isFalse);
+      }
+      await turn;
+      expect(shown, 1);
       expectSettled(tester);
     });
 

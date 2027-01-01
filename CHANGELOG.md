@@ -5,7 +5,8 @@
 - `DafBookTurnController.finish()` lands the page at once, `isAnimating` says that it is visibly moving, and
   `turn(duration: ...)` sets the length of one turn. `DafBookTurn.curve` sets the easing (default `easeOutCubic`).
 - A request made while a turn is still being prepared makes one turn, to the latest target. The turn used to run to
-  its old target first. A failed target that was already replaced no longer drops the one that replaced it.
+  its old target first. A failed target that was already replaced no longer drops the one that replaced it. When
+  requests keep coming faster than a turn can be prepared, the spreads that were reached are shown without a turn.
 - The letters no longer break up while the page moves: its strips are drawn with filtering.
 - A turn ends when the reader is resized or `enabled` is turned off, in place of stretching the old snapshots.
 

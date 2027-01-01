@@ -34,6 +34,9 @@ class DafBookTurnController {
   /// one. A request made while the page is moving is applied after it lands, without an animation of its own; with
   /// [interrupt] the moving page lands at once and the request gets a full turn.
   ///
+  /// When requests keep coming faster than a turn can be prepared, the preparation is given up and the spread that was
+  /// reached is shown. The next request is then handled like one made while the page was moving.
+  ///
   /// [duration] overrides [DafBookTurn.duration] for this turn.
   Future<void> turn({
     required bool forward,
@@ -43,8 +46,8 @@ class DafBookTurnController {
   }) {
     final active = _active;
     if (active != null) {
-      _latest = _TurnRequest(forward, update, duration, animate: interrupt);
       if (interrupt && isAnimating) finish();
+      _latest = _TurnRequest(forward, update, duration, animate: interrupt);
       return active;
     }
     final done = Completer<void>();
@@ -53,8 +56,13 @@ class DafBookTurnController {
     return done.future;
   }
 
-  /// Lands the page at once. A turn that is still being prepared changes the spread without an animation.
-  void finish() => _state?._finish();
+  /// Lands the page at once. A turn that is still being prepared changes the spread without an animation, and so does a
+  /// request already waiting for it. A later request is not affected.
+  void finish() {
+    final waiting = _latest;
+    if (waiting != null) _latest = _TurnRequest(waiting.forward, waiting.update, waiting.duration, animate: false);
+    _state?._finish();
+  }
 
   Future<void> _run(_TurnRequest first, Completer<void> done) async {
     Object? failure;
@@ -119,10 +127,16 @@ class DafBookTurn extends StatefulWidget {
 }
 
 class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStateMixin {
+  /// The old snapshot covers the reader while a turn is prepared, and every request that joins prepares it again.
+  /// Without a limit, a held key would keep the old spread on the screen until it is released.
+  static const _maxJoined = 2;
+
   final _boundary = GlobalKey();
   late final AnimationController _animation = AnimationController(vsync: this);
   ui.Image? _before, _after;
   bool _forward = true, _skipAnimation = false;
+
+  /// The size of the reader in the snapshots of this turn.
   Size? _viewport;
   Rect? _spreadRect;
 
@@ -152,13 +166,14 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
   Future<ui.Image?> _capture() async {
     try {
       final capture = widget.debugCapture;
-      if (capture != null) return await capture();
-      await WidgetsBinding.instance.endOfFrame;
+      if (capture == null) await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return null;
       final boundary = _boundary.currentContext?.findRenderObject();
       if (boundary is! RenderRepaintBoundary || boundary.size.isEmpty) {
         return null;
       }
+      _viewport ??= boundary.size;
+      if (capture != null) return await capture();
       return await boundary.toImage(pixelRatio: math.min(View.of(context).devicePixelRatio, 1.5));
     } catch (error) {
       debugPrint('Page-turn snapshot unavailable: $error');
@@ -183,13 +198,14 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
       return;
     }
     _skipAnimation = false;
+    _viewport = null;
     final beforeBounds = widget.spreadBounds?.call();
     final before = await _capture();
     if (!mounted) {
       before?.dispose();
       return;
     }
-    if (!_sameCoordinateSystem(beforeBounds, widget.spreadBounds?.call())) {
+    if (_resized || !_sameCoordinateSystem(beforeBounds, widget.spreadBounds?.call())) {
       try {
         await update();
       } finally {
@@ -201,7 +217,6 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
       setState(() {
         _before = before;
         _forward = request.forward;
-        _viewport = null;
         _spreadRect = beforeBounds;
         _animation.value = 0;
       });
@@ -209,7 +224,7 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
     try {
       var target = request;
       ui.Image? after;
-      while (true) {
+      for (var joined = 0; ; joined++) {
         Object? failure;
         StackTrace? failureStack;
         try {
@@ -218,17 +233,17 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
           failure = error;
           failureStack = stack;
         }
-        // The covered spread moves on to the latest target, so the page turns once and not to a spread already left.
-        var next = controller._takeLatest();
-        if (next == null) {
+        if (controller._latest == null) {
           if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
           if (!_canAnimate(before)) return;
           after = await _capture();
-          next = controller._takeLatest();
-          if (next == null) break;
+          if (controller._latest == null) break;
           after?.dispose();
         }
-        target = next;
+        // Left to the controller, which runs it after the cover is removed.
+        if (_skipAnimation || joined == _maxJoined) return;
+        // The covered spread moves on to the latest target, so the page turns once and not to a spread already left.
+        target = controller._takeLatest()!;
       }
       if (after == null) return;
       if (!_canAnimate(before)) {
@@ -260,13 +275,21 @@ class _DafBookTurnState extends State<DafBookTurn> with SingleTickerProviderStat
       widget.enabled &&
       before != null &&
       !_skipAnimation &&
+      !_resized &&
       _sameCoordinateSystem(_spreadRect, widget.spreadBounds?.call());
+
+  bool get _resized {
+    final boundary = _boundary.currentContext?.findRenderObject();
+    return _viewport != null && boundary is RenderBox && boundary.size != _viewport;
+  }
 
   /// The snapshots fit only the viewport they were taken in.
   void _checkViewport(Size size) {
     if (_viewport == size) return;
-    if (_viewport != null) WidgetsBinding.instance.addPostFrameCallback((_) => _finish());
     _viewport = size;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _finish();
+    });
   }
 
   @override
