@@ -319,6 +319,7 @@ void main() {
       bool enabled = true,
       Size size = const Size(800, 600),
       int snapshots = 24,
+      Curve curve = Curves.easeOutCubic,
     }) async {
       final spare = (await tester.runAsync(() async => [for (var i = 0; i < snapshots; i++) await frame()]))!;
       addTearDown(() {
@@ -339,6 +340,7 @@ void main() {
                     controller: controller,
                     enabled: enabled,
                     duration: const Duration(milliseconds: 800),
+                    curve: curve,
                     paper: const Color(0xffffffff),
                     shadow: const Color(0xff000000),
                     edge: const Color(0xff777777),
@@ -610,6 +612,35 @@ void main() {
         expectSettled(tester);
       });
     }
+
+    testWidgets('the turn has the direction of the latest target and the chosen curve', (tester) async {
+      await pump(tester, curve: Curves.linear);
+      final gate = Completer<void>();
+      final turn = controller.turn(forward: true, update: () => gate.future);
+      await tester.pump();
+      controller.turn(forward: false, update: to(2));
+      gate.complete();
+      await start(tester);
+      await tester.pump(const Duration(milliseconds: 200));
+      final painter = tester.widget<CustomPaint>(curl().first).painter! as DafBookPageTurnBackgroundPainter;
+      expect(painter.direction, DafPageTurnDirection.previous);
+      expect(painter.progress, closeTo(.25, .03));
+      await tester.pumpAndSettle();
+      await turn;
+      expectSettled(tester);
+    });
+
+    testWidgets('a failed target does not fail the request that was made while it was shown', (tester) async {
+      await pump(tester, enabled: false);
+      final gate = Completer<void>();
+      final turn = controller.turn(forward: true, update: () => gate.future);
+      controller.turn(forward: true, update: to(2));
+      gate.completeError(StateError('page 1'));
+      await tester.pump();
+      await turn;
+      expect(shown, 2);
+      expectSettled(tester);
+    });
 
     testWidgets('a request after finish gets its turn, and one before it does not', (tester) async {
       await pump(tester);

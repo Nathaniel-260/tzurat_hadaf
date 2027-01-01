@@ -8,7 +8,8 @@
   its old target first. A failed target that was already replaced no longer drops the one that replaced it. When
   requests keep coming faster than a turn can be prepared, the spreads that were reached are shown without a turn.
 - The letters no longer break up while the page moves: its strips are drawn with filtering.
-- A turn ends when the reader is resized or `enabled` is turned off, in place of stretching the old snapshots.
+- A moving page lands when the reader is resized or `enabled` is turned off, in place of stretching the old snapshots.
+  A turn that is still being prepared then changes the spread without an animation.
 
 ## 0.13.1
 

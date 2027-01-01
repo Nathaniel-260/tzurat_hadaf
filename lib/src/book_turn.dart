@@ -57,7 +57,7 @@ class DafBookTurnController {
   }
 
   /// Lands the page at once. A turn that is still being prepared changes the spread without an animation, and so does a
-  /// request already waiting for it. A later request is not affected.
+  /// request already waiting for it. A later request with `interrupt` still gets its turn.
   void finish() {
     final waiting = _latest;
     if (waiting != null) _latest = _TurnRequest(waiting.forward, waiting.update, waiting.duration, animate: false);
